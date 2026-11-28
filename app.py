@@ -1,7 +1,7 @@
 import sys
 import os
 from limits import MAX_TRACK_SECONDS
-from ratings import CRITERIA, calculate, details, score_label, summary as rating_summary
+from ratings import CRITERIA, calculate, details, rating_out_of_66, score_label, summary as rating_summary
 import traceback
 import keyring
 from pathlib import Path
@@ -48,6 +48,10 @@ TELEGRAM_PAUSED = True
 def clock(milliseconds):
     seconds = max(0, milliseconds // 1000)
     return f'{seconds // 60}:{seconds % 60:02}'
+
+
+def history_title_matches(row, query):
+    return any(query in (row.get(field) or '').casefold() for field in ('title', 'track'))
 
 
 class Worker(QObject):
@@ -1701,17 +1705,14 @@ class Main(QMainWindow):
         rows = self.store.rows()
         active = [row for row in rows if row['status'] not in ('Прослушано', 'Пропущено')]
         self.active_count = len(active)
-        self.history_count = len(rows)-len(active)
         self.queue_count.setText(f'{self.active_count:02}')
         self.rated_count.setText(f"{sum(row['rating'] is not None for row in rows):02}")
-        self.update_section_count()
         self.fill_track_list(self.list, active, selected)
-        self.fill_track_list(self.history_list, self.store.rows('history'), selected)
+        self.history_rows = self.store.rows('history')
+        self.refresh_history()
         self.show_download_error()
         self.empty.setVisible(not active)
         self.list.setVisible(bool(active))
-        self.history_empty.setVisible(not self.history_count)
-        self.history_list.setVisible(bool(self.history_count))
         self.load_rating()
         if draft and self.selected() and self.selected()['id'] == selected['id']:
             self.restore_rating_draft(draft)
@@ -1754,6 +1755,19 @@ class Main(QMainWindow):
         info = self.label('Завершённые треки и альбомы с сохранённой оценкой', 'muted')
         info.setWordWrap(True)
         layout.addWidget(info)
+        filters = QHBoxLayout()
+        self.history_search = QLineEdit()
+        self.history_search.setPlaceholderText('Поиск по названию…')
+        self.history_search.setAccessibleName('Поиск в истории по названию')
+        self.history_search.setClearButtonEnabled(True)
+        filters.addWidget(self.history_search, 1)
+        self.history_sort = QComboBox()
+        self.history_sort.setAccessibleName('Порядок треков в истории')
+        self.history_sort.addItem('Сначала новые', 'recent')
+        self.history_sort.addItem('Топ треков', 'top')
+        filters.addWidget(self.history_sort)
+        layout.addLayout(filters)
+        self.history_rows = []
         self.history_list = QListWidget()
         self.history_list.setObjectName('queue')
         self.history_list.setSpacing(2)
@@ -1762,7 +1776,7 @@ class Main(QMainWindow):
         self.history_list.currentItemChanged.connect(self.select_review)
         self.history_list.itemDoubleClicked.connect(self.play_item)
         layout.addWidget(self.history_list, 1)
-        self.history_empty = self.label('ИСТОРИЯ ПУСТА\n\nПосле завершения и сохранения оценки заявка появится здесь.', 'muted')
+        self.history_empty = self.label('', 'muted')
         self.history_empty.setAlignment(Qt.AlignCenter)
         layout.addWidget(self.history_empty, 1)
         bottom = QHBoxLayout()
@@ -1773,6 +1787,37 @@ class Main(QMainWindow):
         self.button('Удалить', self.delete_selected, bottom)
         layout.addLayout(bottom)
         self.tabs.addTab(page, 'История')
+        self.history_search.textChanged.connect(self.refresh_history)
+        self.history_sort.currentIndexChanged.connect(self.refresh_history)
+
+    def refresh_history(self):
+        query = self.history_search.text().strip().casefold()
+        top = self.history_sort.currentData() == 'top'
+        rows = self.history_rows
+        if query:
+            rows = [row for row in rows if history_title_matches(row, query)]
+        if top:
+            rows = sorted(
+                (row for row in rows if row['source'] != 'Альбом' and row['rating'] is not None),
+                key=rating_out_of_66, reverse=True,
+            )
+        self.history_count = len(rows)
+        selected = self.selected()
+        self.fill_track_list(self.history_list, rows, selected)
+        self.history_list.setVisible(bool(rows))
+        self.history_empty.setVisible(not rows)
+        if not rows:
+            if query:
+                self.history_empty.setText('По этому названию ничего не найдено.')
+            elif top:
+                self.history_empty.setText('В истории пока нет треков с оценками.')
+            else:
+                self.history_empty.setText('ИСТОРИЯ ПУСТА\n\nПосле завершения и сохранения оценки заявка появится здесь.')
+        if (self.tabs.currentIndex() == 2 and selected and selected['status'] in ('Прослушано', 'Пропущено')
+                and not self.history_list.currentItem()):
+            self.review_id = None
+            self.load_rating()
+        self.update_section_count()
 
     def restore_history(self):
         item = self.history_list.currentItem()
@@ -2248,6 +2293,11 @@ class Main(QMainWindow):
             return
         archived = row['status'] in ('Прослушано', 'Пропущено')
         self.tabs.setCurrentIndex(2 if archived else 0)
+        if archived:
+            if self.history_sort.currentData() == 'top' and (row['source'] == 'Альбом' or row['rating'] is None):
+                self.history_sort.setCurrentIndex(0)
+            if not history_title_matches(row, self.history_search.text().strip().casefold()):
+                self.history_search.clear()
         widget = self.history_list if archived else self.list
         for index in range(widget.count()):
             track = widget.item(index)

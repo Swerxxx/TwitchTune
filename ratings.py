@@ -30,6 +30,14 @@ def score_label(row):
     return f"{row['rating']}/{row.get('rating_scale') or 10}" if row.get('rating') is not None else 'без оценки'
 
 
+def rating_out_of_66(row):
+    rating = row['rating']
+    if row.get('rating_scale') == 66:
+        return rating
+    # Match the conversion used for older ratings in viewer profiles.
+    return 11 + (rating - 1) * 55 / 9
+
+
 def summary(row):
     value = details(row)
     if not value:

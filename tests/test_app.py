@@ -1061,6 +1061,74 @@ class AppTests(unittest.TestCase):
         self.assertEqual(self.window.selected()['id'], ident)
         self.assertEqual(self.window.criterion_spins['text'].value(), 6)
 
+    def test_history_top_ranks_both_rating_scales_and_searches_titles(self):
+        from test_albums import album_metadata
+
+        def finished(title, **metadata):
+            ident = self.ready()
+            self.window.store.update(ident, title=title, status='Прослушано', **metadata)
+            return ident
+
+        current_max = finished('Северный ветер')
+        self.window.store.rate_criteria(current_max, dict.fromkeys(self.window.criterion_spins, 6))
+        legacy_max = finished('Белый шум', track='Ветер с моря')
+        self.window.store.rate(legacy_max, 10)
+        legacy_nine = finished('Тихий ветер')
+        self.window.store.rate(legacy_nine, 9)
+        current_lower = finished('Летний ветер')
+        self.window.store.rate_criteria(current_lower, dict.fromkeys(self.window.criterion_spins, 5))
+        unrated = finished('Ветер без оценки')
+        album, _ = self.window.store.add_album(album_metadata(), Path(self.folder.name) / 'album')
+        album_row = self.window.store.album_request(album)
+        self.window.store.rate(album_row['id'], 10)
+        self.window.store.finish(album_row['id'])
+        self.ready()
+        self.window.refresh()
+        self.window.tabs.setCurrentIndex(2)
+
+        def shown():
+            widget = self.window.history_list
+            return [widget.item(i).data(Qt.UserRole)['id'] for i in range(widget.count())]
+
+        recent = [row['id'] for row in self.window.store.rows('history')]
+        self.assertEqual(shown(), recent)
+        self.assertIn(unrated, shown())
+        self.assertIn(album_row['id'], shown())
+        self.window.history_sort.setCurrentIndex(self.window.history_sort.findData('top'))
+        self.assertEqual(shown(), [legacy_max, current_max, legacy_nine, current_lower])
+        self.window.history_search.setText('  ВЕТЕР  ')
+        self.assertEqual(shown(), [legacy_max, current_max, legacy_nine, current_lower])
+        self.window.history_search.setText('МоРя')
+        self.assertEqual(shown(), [legacy_max])
+        self.assertEqual(self.window.queue_summary.text(), '01 ЗАЯВОК')
+        self.assertEqual(self.window.list.count(), 1)
+        self.window.history_search.setText('нет такого трека')
+        self.assertEqual(shown(), [])
+        self.assertIn('ничего не найдено', self.window.history_empty.text())
+        self.window.history_search.clear()
+        self.window.history_sort.setCurrentIndex(0)
+        self.assertEqual(shown(), recent)
+
+    def test_history_filters_preserve_visible_review_and_can_open_hidden_profile_track(self):
+        ident = self.ready('viewer')
+        self.window.store.update(ident, title='Midnight Session', status='Прослушано')
+        self.window.store.rate(ident, 9)
+        self.window.refresh()
+        self.window.tabs.setCurrentIndex(2)
+        self.window.history_list.setCurrentRow(0)
+        self.window.comment.setText('Черновик оценки')
+        self.window.history_search.setText('midnight')
+        self.window.history_sort.setCurrentIndex(1)
+        self.assertEqual(self.window.selected()['id'], ident)
+        self.assertEqual(self.window.comment.text(), 'Черновик оценки')
+        self.window.history_search.setText('другой трек')
+        self.assertIsNone(self.window.selected())
+        self.assertEqual(self.window.history_list.count(), 0)
+        self.window.select_track(ident)
+        self.assertEqual(self.window.history_search.text(), '')
+        self.assertEqual(self.window.history_sort.currentData(), 'top')
+        self.assertEqual(self.window.history_list.currentItem().data(Qt.UserRole)['id'], ident)
+
     def test_skipped_track_can_return_to_queue_without_duplicate_profile(self):
         ident = self.ready('viewer')
         self.window.list.setCurrentRow(0)
