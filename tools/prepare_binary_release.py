@@ -8,6 +8,7 @@ import zipfile
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from binary_updates import version_tuple,https_url,UNITS
+from release_notes import notes_text
 
 BROWSER_FILES = {'TwitchTuneBridge.exe', 'BROWSER_EXTENSION.md'}
 
@@ -49,7 +50,8 @@ def package_build(folder,output,version,repository):
     digest=hashlib.sha256()
     with archive.open('rb') as stream:
         while chunk:=stream.read(1024*1024):digest.update(chunk)
-    manifest=dict(info,platform='windows-x64',url=stamp_path,size=archive.stat().st_size,sha256=digest.hexdigest(),notes='Обновление TwitchTune '+version)
+    manifest=dict(info,platform='windows-x64',url=stamp_path,size=archive.stat().st_size,sha256=digest.hexdigest(),
+                  notes=notes_text(version) or 'Обновление TwitchTune '+version)
     (output/'latest.json').write_text(json.dumps(manifest,ensure_ascii=False,indent=2),encoding='utf-8')
     return archive
 

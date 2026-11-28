@@ -116,6 +116,8 @@ class QueueStore:
         for name in ('vip','vip_used'):
             if name not in viewer_columns:
                 self.db.execute(f'ALTER TABLE viewers ADD COLUMN {name} INTEGER DEFAULT 0')
+        if 'twitch_login' not in viewer_columns:
+            self.db.execute("ALTER TABLE viewers ADD COLUMN twitch_login TEXT DEFAULT ''")
         self.db.execute('''CREATE TABLE IF NOT EXISTS albums (id TEXT PRIMARY KEY, url TEXT,
             title TEXT, artist TEXT, year TEXT, folder TEXT, source TEXT)''')
         self.db.execute("""CREATE TABLE IF NOT EXISTS donation_inbox (
@@ -145,27 +147,28 @@ class QueueStore:
                      (COALESCE(parent.redemption,'')!='' AND parent.redemption NOT LIKE 'donation:%')))""",(MAX_TRACK_SECONDS,))
         self.db.commit()
 
-    def add(self, text, viewer='Вручную', redemption=None, viewer_id=None, max_duration=MAX_TRACK_SECONDS, reward_title='', donation=None, reward_id='', *, reward_priority=False):
+    def add(self, text, viewer='Вручную', redemption=None, viewer_id=None, max_duration=MAX_TRACK_SECONDS, reward_title='', donation=None, reward_id='', *, reward_priority=False, viewer_login=None):
         if type(max_duration) is not int or not 1 <= max_duration <= MAX_TRACK_SECONDS:
             raise ValueError('Лимит длительности должен быть от 1 секунды до 90 минут.')
         tg_code = telegram_request(text)
         url, source = ('', 'Telegram') if tg_code is not None else parse_link(text)
         return self._add(url, source, viewer, redemption, viewer_id, max_duration, reward_title,
-                         tg_code, donation=donation, reward_id=reward_id, reward_priority=reward_priority)
+                         tg_code, donation=donation, reward_id=reward_id,
+                         reward_priority=reward_priority, viewer_login=viewer_login)
 
     def add_local(self, metadata, viewer='Вручную'):
         if not re.fullmatch(r'[a-f0-9]{32}', metadata.get('id', '')):
             raise ValueError('Неверный идентификатор импортированного MP3.')
         return self._add('', 'MP3', viewer, local=metadata)
 
-    def add_telegram_mp3(self, order, viewer, redemption, max_duration, reward_title, *, reward_id='', reward_priority=False):
+    def add_telegram_mp3(self, order, viewer, redemption, max_duration, reward_title, *, reward_id='', reward_priority=False, viewer_login=None):
         return self._add('', 'Telegram', viewer, redemption, order['twitch'],
                          max_duration, reward_title, order['code'], local=order,
-                         reward_id=reward_id, reward_priority=reward_priority)
+                         reward_id=reward_id, reward_priority=reward_priority, viewer_login=viewer_login)
 
     def _add(self, url, source, viewer='Вручную', redemption=None, viewer_id=None,
              max_duration=MAX_TRACK_SECONDS, reward_title='', tg_code=None, local=None,
-             donation=None, reward_id='', reward_priority=False):
+             donation=None, reward_id='', reward_priority=False, viewer_login=None):
         if type(max_duration) is not int or not 1 <= max_duration <= MAX_TRACK_SECONDS:
             raise ValueError('Лимит длительности должен быть от 1 секунды до 90 минут.')
         with self.lock:
@@ -200,6 +203,8 @@ class QueueStore:
                     else:
                         self.db.execute('DELETE FROM telegram_links WHERE viewer_key=?', (legacy_key,))
             self.db.execute('INSERT INTO viewers(viewer_key,nickname) VALUES (?,?) ON CONFLICT(viewer_key) DO UPDATE SET nickname=excluded.nickname', (key, viewer))
+            if viewer_id and key.startswith('twitch:') and isinstance(viewer_login, str) and re.fullmatch(r'[a-zA-Z0-9_]{1,25}', viewer_login):
+                self.db.execute('UPDATE viewers SET twitch_login=? WHERE viewer_key=?', (viewer_login.casefold(), key))
             profile = self.db.execute('SELECT vip,vip_used FROM viewers WHERE viewer_key=?',(key,)).fetchone()
             priority = bool(not donation and profile['vip'] and profile['vip_used'] < 3)
             ident = local['id'] if local else uuid.uuid4().hex
@@ -297,6 +302,27 @@ class QueueStore:
         with self.lock:
             r = self.db.execute('SELECT * FROM queue WHERE id=?', (ident,)).fetchone()
             return dict(r) if r else None
+
+    def queue_positions(self, nickname):
+        nickname = nickname.casefold()
+        positions, waiting, playing, awaiting_rating = [], 0, False, False
+        with self.lock:
+            rows = self.db.execute("""SELECT q.viewer, q.status, v.nickname, v.twitch_login
+                FROM queue q LEFT JOIN viewers v USING (viewer_key)
+                WHERE q.in_queue=1 AND q.status NOT IN ('Прослушано','Пропущено')
+                ORDER BY q.position""")
+            for row in rows:
+                match = any((name or '').strip().removeprefix('@').casefold() == nickname
+                            for name in (row['viewer'], row['nickname'], row['twitch_login']))
+                if row['status'] == 'Играет':
+                    playing |= match
+                elif row['status'] == 'Ждёт оценки':
+                    awaiting_rating |= match
+                else:
+                    waiting += 1
+                    if match:
+                        positions.append(waiting)
+        return positions, waiting, playing, awaiting_rating
 
     def get_redemption(self, redemption):
         with self.lock:
@@ -478,7 +504,7 @@ class QueueStore:
         with self.lock:
             return [dict(r) for r in self.db.execute('SELECT * FROM queue WHERE album_id=? AND album_position>0 ORDER BY album_position', (ident,))]
 
-    def add_album(self, metadata, folder, viewer='Вручную', redemption=None, viewer_id=None, max_duration=MAX_TRACK_SECONDS, reward_title='', donation=None, reward_id='', *, reward_priority=False):
+    def add_album(self, metadata, folder, viewer='Вручную', redemption=None, viewer_id=None, max_duration=MAX_TRACK_SECONDS, reward_title='', donation=None, reward_id='', *, reward_priority=False, viewer_login=None):
         tracks = metadata.get('tracks') or []
         if not 1 <= len(tracks) <= 100:
             raise ValueError('В альбоме должно быть от 1 до 100 треков.')
@@ -491,7 +517,8 @@ class QueueStore:
                 return existing['id'], []
             ident = uuid.uuid4().hex
             parent = self._add(metadata['url'], 'Альбом', viewer, redemption, viewer_id, max_duration,
-                               reward_title, donation=donation, reward_id=reward_id, reward_priority=reward_priority)
+                               reward_title, donation=donation, reward_id=reward_id,
+                               reward_priority=reward_priority, viewer_login=viewer_login)
             parent_row = self.get(parent)
             key, viewer = parent_row['viewer_key'], parent_row['viewer']
             position = parent_row['position']

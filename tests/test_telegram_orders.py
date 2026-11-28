@@ -87,6 +87,47 @@ class TelegramOrderTests(unittest.TestCase):
         self.assertIn('Заявок: 1', self.bot.send.call_args.args[1])
         self.assertIn('66.00/66', self.bot.send.call_args.args[1])
 
+    def test_queue_lookup_uses_twitch_login_priority_and_distinguishes_current_status(self):
+        history = self.store.add('https://youtu.be/history', 'PastViewer', viewer_id='9')
+        self.store.update(history, status='Прослушано')
+        playing = self.store.add('https://youtu.be/playing', 'ЛокальныйНик', viewer_id='42',
+                                 viewer_login='TestViewer')
+        self.store.update(playing, status='Играет')
+        awaiting_rating = self.store.add('https://youtu.be/rating', 'ЛокальныйНик', viewer_id='42')
+        self.store.update(awaiting_rating, status='Ждёт оценки')
+        self.store.add('https://youtu.be/track1', 'ЛокальныйНик', viewer_id='42')
+        self.store.add('https://youtu.be/other', 'Other', viewer_id='31')
+        self.store.add('https://youtu.be/track2', 'ЛокальныйНик', viewer_id='42')
+        self.store.grant_vip('Priority')
+        self.store.add('https://youtu.be/vip', 'Priority')
+
+        self.callback('queue')
+        self.assertIn('Напиши свой ник', self.bot.send.call_args.args[1])
+        self.message(text='https://www.twitch.tv/testviewer')
+        self.assertIn('только ник Twitch', self.bot.send.call_args.args[1])
+        self.message(text='@tEsTvIeWeR')
+        answer = self.bot.send.call_args.args[1]
+        self.assertIn('Места в очереди: 2, 4. Всего ожидают: 4.', answer)
+        self.assertIn('сейчас играет', answer)
+        self.assertIn('ждёт оценки', answer)
+        self.assertIsNone(self.bot.account('99'))
+
+        self.message(text='/queue')
+        self.message(text='pastviewer')
+        self.assertIn('нет заявок в очереди', self.bot.send.call_args.args[1])
+
+    def test_queue_lookup_does_not_take_mp3_lyrics_input(self):
+        self.authorize()
+        self.assertIn('Узнать очередь', repr(self.bot.send.call_args))
+        self.upload()
+        self.store.add('https://youtu.be/track', 'Viewer')
+        self.callback('queue')
+        self.message(text='viewer')
+        self.assertIn('Место в очереди: 1 из 1.', self.bot.send.call_args.args[1])
+        self.assertIsNone(self.bot.pending('99')['lyrics'])
+        self.message(text='Текст песни')
+        self.assertEqual(self.bot.pending('99')['lyrics'], 'Текст песни')
+
     def test_no_lyrics_and_cancelled_reward_cannot_insert_or_consume_draft(self):
         self.authorize()
         order = self.upload()
@@ -152,7 +193,17 @@ class TelegramOrderTests(unittest.TestCase):
         self.assertTrue(post.call_args.kwargs['files']['avatar'][1].startswith(b'\xff\xd8'))
         commands = self.bot.api.call_args_list[0].kwargs['commands']
         self.assertEqual([row['command'] for row in commands],
-                         ['start', 'profile', 'pending', 'cancel', 'unlink', 'help', 'streamer'])
+                         ['start', 'profile', 'pending', 'queue', 'cancel', 'unlink', 'help', 'streamer'])
+
+    def test_existing_bot_gets_queue_command_without_reuploading_avatar(self):
+        self.store.db.execute('INSERT INTO tg_bot_appearance VALUES (?)', (self.bot.bot_id + ':streamer',))
+        self.store.db.commit()
+        with patch.object(self.bot, 'upload_appearance') as upload:
+            self.bot.apply_appearance()
+            self.bot.apply_appearance()
+        upload.assert_not_called()
+        self.bot.api.assert_called_once()
+        self.assertIn('queue', [item['command'] for item in self.bot.api.call_args.kwargs['commands']])
 
     def test_private_bot_proxy_routes_download_and_avatar_but_not_twitch_login(self):
         proxy = 'http://127.0.0.1:8080'

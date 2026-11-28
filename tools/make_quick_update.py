@@ -13,6 +13,9 @@ def build(root,output):
     files=[p for p in root.iterdir() if p.is_file() and (p.suffix in ('.py','.bat','.ps1') or p.name in ('requirements.txt','QUICK_START.md','AUTO_UPDATE_SETUP.md'))]
     files += [p for p in (root/'hooks').rglob('*.py') if '__pycache__' not in p.parts]
     files += [p for p in (root/'assets').iterdir() if p.suffix in ('.ico','.svg')]
+    notification = root/'assets'/'order-notification.mp3'
+    if notification.is_file():
+        files.append(notification)
     with zipfile.ZipFile(stream,'w',zipfile.ZIP_DEFLATED) as zipped:
         for path in sorted(files):zipped.write(path,'TwitchTune/'+str(path.relative_to(root)).replace('\\','/'))
     bootstrap=(root/'quick_install.py').read_text(encoding='utf-8')

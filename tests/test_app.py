@@ -119,6 +119,108 @@ class AppTests(unittest.TestCase):
         self.assertTrue(self.window.down.stop.is_set())
         tray.hide.assert_called_once()
 
+    def test_release_notes_only_show_after_updating_and_are_saved_on_close(self):
+        current = module.VERSION
+        self.assertEqual(module.load_config(module.APP)['last_release_notes_version'], current)
+        self.window.show()
+        self.application.processEvents()
+        self.assertFalse(self.window.findChildren(QDialog))
+        self.window.hide()
+
+        def start(expected):
+            window = module.Main()
+            try:
+                window.show()
+                self.application.processEvents()
+                dialogs = [dialog for dialog in window.findChildren(QDialog) if dialog.isVisible()]
+                self.assertEqual(len(dialogs), int(expected))
+                if dialogs:
+                    self.assertNotEqual(module.load_config(module.APP).get('last_release_notes_version'), module.VERSION)
+                    self.assertEqual(dialogs[0].windowTitle(), 'Что нового в TwitchTune')
+                    changes = dialogs[0].findChild(module.QPlainTextEdit).toPlainText()
+                    self.assertEqual(changes, module.notes_text(module.VERSION))
+                    buttons = dialogs[0].findChild(module.QDialogButtonBox)
+                    buttons.button(module.QDialogButtonBox.Close).click()
+                    self.assertEqual(module.load_config(module.APP)['last_release_notes_version'], module.VERSION)
+                    window.hide()
+                    window.show()
+                    self.application.processEvents()
+                    self.assertFalse(any(dialog.isVisible() for dialog in window.findChildren(QDialog)))
+            finally:
+                window.close()
+                window.store.db.close()
+
+        module.save_config(module.APP, {'volume': 45})
+        start(True)
+        start(False)
+        self.assertEqual(module.load_config(module.APP)['volume'], 45)
+        with patch.object(module, 'VERSION', '1.1.12'):
+            start(False)
+        with patch.object(module, 'VERSION', '1.1.14'), patch.object(module, 'notes_text', return_value='Новый выпуск'):
+            start(True)
+        self.assertEqual(module.load_config(module.APP)['last_release_notes_version'], '1.1.14')
+
+    def test_new_twitch_request_notifies_once_and_manual_add_is_silent(self):
+        event = dict(id='track-notice', user_name='Viewer', user_id='42',
+                     user_input='https://youtu.be/request', reward={'id': 'track'})
+        with patch.object(self.window.order_notifications, 'notify') as notify:
+            self.window.redeem(event)
+            self.window.redeem(event)
+            self.window.redeem(dict(event, id='invalid', user_input='no link'))
+            self.window.url.setText('https://youtu.be/manual')
+            self.window.add_manual()
+            self.window.refresh()
+        notify.assert_called_once()
+        self.assertEqual(len(self.window.store.rows('active')), 2)
+
+    def test_accepted_telegram_mp3_notifies_without_sending_it_to_downloader(self):
+        client = SimpleNamespace(stop=Event(), accept_reward=Mock(side_effect=['track-id', None]))
+        event = dict(id='mp3-notice', user_name='Viewer', user_id='42',
+                     user_input='в тг TT-12345678', reward={'id': 'track'})
+        self.window.telegram_orders = client
+        with patch.object(self.window.order_notifications, 'notify') as notify:
+            self.window.redeem(event)
+            self.window.redeem(event)
+        notify.assert_called_once()
+        self.assertEqual(self.window.down.submitted, [])
+
+    def test_order_sound_copies_custom_file_and_plays_consecutive_alerts_separately(self):
+        from order_notifications import DEFAULT_SOUND
+        alerts = self.window.order_notifications
+        custom = Path(self.folder.name) / 'Мой звук.mp3'
+        custom.write_bytes((Path(__file__).parent / 'fixtures' / 'silence-6s.mp3').read_bytes())
+        alerts.player = Mock()
+        alerts.player.source.return_value = QUrl()
+        with patch.object(module.QFileDialog, 'getOpenFileName', return_value=(str(custom), '')):
+            alerts.choose_sound()
+        copied = alerts.custom_sound()
+        self.assertEqual(copied.read_bytes(), custom.read_bytes())
+        self.assertEqual(module.load_config(module.APP)['order_sound_name'], custom.name)
+        custom.unlink()
+
+        player = self.window.player
+        player.play()
+        alerts.notify()
+        alerts.notify()
+        self.assertEqual(alerts.player.play.call_count, 1)
+        alerts.player.setSource.assert_called_with(QUrl.fromLocalFile(str(copied)))
+        alerts.player.source.return_value = QUrl.fromLocalFile(str(copied))
+        alerts.media_status_changed(QMediaPlayer.MediaStatus.EndOfMedia)
+        self.application.processEvents()
+        self.assertEqual(alerts.player.play.call_count, 2)
+        alerts.player.setPosition.assert_called_once_with(0)
+        self.assertEqual(player.playbackState(), QMediaPlayer.PlayingState)
+
+        alerts.enabled.setChecked(False)
+        alerts.notify()
+        self.assertEqual(alerts.player.play.call_count, 2)
+        self.assertFalse(module.load_config(module.APP)['order_sound_enabled'])
+        alerts.reset_sound()
+        alerts.player.source.return_value = QUrl()
+        alerts.enqueue()
+        alerts.player.setSource.assert_called_with(QUrl.fromLocalFile(str(DEFAULT_SOUND)))
+        self.assertEqual(alerts.player.play.call_count, 3)
+
     def test_local_mp3_batch_import_keeps_playback_and_skips_network_downloader(self):
         current = self.ready()
         self.window.next_track()
@@ -159,8 +261,10 @@ class AppTests(unittest.TestCase):
         self.window.next_track()
         self.window.player.pause()
         client=self.donation_client()
-        self.window.donation_settings.handle(client,'donation',('account',raw_donation()))
-        self.window.donation_settings.handle(client,'donation',('account',raw_donation()))
+        with patch.object(self.window.order_notifications, 'notify') as notify:
+            self.window.donation_settings.handle(client,'donation',('account',raw_donation()))
+            self.window.donation_settings.handle(client,'donation',('account',raw_donation()))
+        notify.assert_called_once()
         rows=self.window.store.rows('active')
         self.assertEqual(len(rows),3)
         self.assertEqual([r['id'] for r in rows][::2],[current,other])
@@ -716,11 +820,14 @@ class AppTests(unittest.TestCase):
         self.window.active_reward_limits = {'album-reward': 5400}
         event = dict(id='priority-album', user_name='viewer', user_id='123',
                      user_input='https://music.yandex.ru/album/123', reward=dict(id='album-reward', title='Альбом'))
-        with patch.object(module, 'catalog', return_value=album_metadata()):
+        with patch.object(module, 'catalog', return_value=album_metadata()), \
+                patch.object(self.window.order_notifications, 'notify') as notify:
+            self.window.redeem(event)
             self.window.redeem(event)
             deadline = time.monotonic() + 4
             while self.window.jobs and time.monotonic() < deadline:
                 self.application.processEvents()
+        notify.assert_called_once()
         parent = self.window.store.get_redemption('priority-album')
         self.assertEqual(parent['reward_priority'], 1)
         self.assertEqual([r['id'] for r in self.window.store.rows('active')], [parent['id'], ordinary])

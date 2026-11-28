@@ -19,6 +19,9 @@ from album_window import AlbumsPanel
 from album_covers import load_album_cover
 from donation_settings import DonationSettings
 from binary_update_settings import BinaryUpdateSettings
+from binary_updates import UpdateError, version_tuple
+from release_notes import notes_text
+from release_version import VERSION
 from minigames import ANIME_TITLE, IQ_TITLE, QuizDialog
 from core import QueueStore, load_config, save_config, telegram_request, telegram_delivery_note, parse_link, soundcloud_share_link
 from media import Downloader, search, load_saved_cover
@@ -36,6 +39,7 @@ from source_metadata import yandex_metadata, replacement_query
 from spotify_support import spotify_search_metadata
 from track_files import remove_track_files, track_folder
 from reward_settings import RewardDialog, guess_limit, limit_text, title_limit
+from order_notifications import OrderNotifications
 from settings_wheel import SettingsWheelGuard
 from yandex_direct import check_session
 from vk_settings import VKSettings
@@ -200,10 +204,16 @@ class Main(QMainWindow):
         self.resize(1280, 800)
         self.setMinimumSize(1040, 700)
         APP.mkdir(exist_ok=True)
+        existing_profile = (APP / 'queue.sqlite3').is_file() or (APP / 'settings.json').is_file()
         self.store = QueueStore(str(APP / 'queue.sqlite3'))
         self.twitch_completions = TwitchCompletions(self.store)
         self.completions_busy = False
         self.cfg = load_config(APP)
+        try:
+            newer_version = version_tuple(VERSION) > version_tuple(self.cfg.get('last_release_notes_version'))
+        except UpdateError:
+            newer_version = existing_profile
+        self.release_notes_pending = not smoke_test and newer_version
         self.browser_bridge = BrowserBridge(APP)
         self.theme_key = normalize_theme(self.cfg.get('theme', 'green'))
         self.interface_style = normalize_interface_style(self.cfg.get('interface_style', self.cfg.get('button_style')))
@@ -253,6 +263,8 @@ class Main(QMainWindow):
         self.player.mediaStatusChanged.connect(self.media_status)
         self.player.errorOccurred.connect(lambda *_: self.log.appendPlainText('Плеер: ' + self.player.errorString()))
         self.build()
+        if not smoke_test and not existing_profile:
+            self.mark_release_notes_seen()
         self.setup_background_tray()
         self.audio_buffers = QAudioBufferOutput(self)
         self.player.setAudioBufferOutput(self.audio_buffers)
@@ -269,6 +281,41 @@ class Main(QMainWindow):
         self.telegram_if_ready()
         self.start_private_bot_if_ready()
         self.donation_settings.autostart()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self.release_notes_pending:
+            QTimer.singleShot(0, self.show_release_notes)
+
+    def show_release_notes(self):
+        if not self.release_notes_pending or not self.isVisible() or self.closing:
+            return
+        self.release_notes_pending = False
+        dialog = QDialog(self)
+        dialog.setWindowTitle('Что нового в TwitchTune')
+        dialog.resize(560, 320)
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(self.label(f'TwitchTune {VERSION}', 'section'))
+        changes = QPlainTextEdit(notes_text(VERSION) or 'Для этой версии список изменений не указан.')
+        changes.setReadOnly(True)
+        changes.setAccessibleName('Изменения в этой версии')
+        layout.addWidget(changes, 1)
+        buttons = QDialogButtonBox(QDialogButtonBox.Close)
+        buttons.button(QDialogButtonBox.Close).setText('Закрыть')
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        dialog.finished.connect(self.mark_release_notes_seen)
+        dialog.finished.connect(dialog.deleteLater)
+        dialog.show()
+
+    def mark_release_notes_seen(self):
+        updated = self.cfg | {'last_release_notes_version': VERSION}
+        try:
+            save_config(APP, updated)
+        except OSError:
+            self.log.appendPlainText('Не удалось сохранить отметку о просмотре списка изменений.')
+            return
+        self.cfg['last_release_notes_version'] = VERSION
 
     def button(self, label, callback, layout):
         button = QPushButton(label)
@@ -592,6 +639,8 @@ class Main(QMainWindow):
         content.setSpacing(12)
         self.binary_updates=BinaryUpdateSettings(self,APP)
         content.addWidget(self.binary_updates)
+        self.order_notifications = OrderNotifications(self, APP)
+        content.addWidget(self.order_notifications)
         appearance = QGroupBox('ОФОРМЛЕНИЕ ИНТЕРФЕЙСА')
         appearance_layout = QFormLayout(appearance)
         self.interface_style_picker = QComboBox()
@@ -1468,6 +1517,7 @@ class Main(QMainWindow):
                 code = telegram_request(event.get('user_input', ''))
                 if code:
                     if self.telegram_orders.accept_reward(event, code, reward_priority=reward_priority):
+                        self.order_notifications.notify()
                         self.log.appendPlainText('MP3 из Telegram добавлен по награде Twitch.')
                         self.refresh()
                     return
@@ -1482,7 +1532,8 @@ class Main(QMainWindow):
         text = event.get('user_input', '')
         order = dict(viewer=event.get('user_name', 'зритель'), redemption=event.get('id'),
                      viewer_id=event.get('user_id'), max_duration=self.active_reward_limits.get(reward_id, MAX_TRACK_SECONDS),
-                     reward_title=event_reward.get('title', ''), reward_id=reward_id, reward_priority=reward_priority)
+                     reward_title=event_reward.get('title', ''), reward_id=reward_id, reward_priority=reward_priority,
+                     viewer_login=event.get('user_login'))
         if album_reference(text) or soundcloud_share_link(text):
             self.import_album(text, order, allow_track=True)
             return
@@ -1582,6 +1633,8 @@ class Main(QMainWindow):
                     parent=self.store.album_request(album) if album else None
                     self.store.donation_added(key,parent['id'] if parent else None)
                 if not album:return
+                if key and ids:
+                    self.order_notifications.notify()
                 for ident in ids:self.down.submit(ident)
                 self.refresh()
                 if not reward:
@@ -1834,16 +1887,22 @@ class Main(QMainWindow):
         except ValueError as exc:
             QMessageBox.warning(self, 'История', str(exc))
 
-    def add_request(self, text, viewer='Вручную', redemption=None, viewer_id=None, max_duration=MAX_TRACK_SECONDS, reward_title='', reward_id='', *, reward_priority=False):
+    def add_request(self, text, viewer='Вручную', redemption=None, viewer_id=None, max_duration=MAX_TRACK_SECONDS, reward_title='', reward_id='', *, reward_priority=False, viewer_login=None):
         if TELEGRAM_PAUSED and telegram_request(text) is not None:
             raise ValueError('Приём из Telegram пока отложен. Укажи ссылку на трек.')
         return self.store.add(text, viewer, redemption, viewer_id, max_duration=max_duration,
-                              reward_title=reward_title, reward_id=reward_id, reward_priority=reward_priority)
+                              reward_title=reward_title, reward_id=reward_id,
+                              reward_priority=reward_priority, viewer_login=viewer_login)
 
     def submit_request(self, ident):
-        if self.store.get(ident)['source'] == 'MP3':
+        row = self.store.get(ident)
+        if not row:
             return
-        if self.store.get(ident)['source'] != 'Telegram':
+        if row['redemption']:
+            self.order_notifications.notify()
+        if row['source'] == 'MP3':
+            return
+        if row['source'] != 'Telegram':
             self.down.submit(ident)
         elif self.telegram and self.telegram.bot_id:
             self.telegram_inbox.match_pending(self.telegram.chat_id, self.telegram.bot_id)
@@ -2598,6 +2657,7 @@ class Main(QMainWindow):
                 client.close()
             self.donation_settings.close_clients()
             self.down.stop.set()
+            self.order_notifications.stop()
             self.player.stop()
         if self.jobs or self.donation_settings.alive() or any(c.thread and c.thread.is_alive() for c in self.telegram_clients):
             event.ignore()
@@ -2647,7 +2707,6 @@ if __name__ == '__main__':
             window.show()
         if health_file:
             from binary_updates import write_health_marker
-            from release_version import VERSION
             QTimer.singleShot(1200,lambda:write_health_marker(health_file,APP,VERSION))
         if smoke_test:QTimer.singleShot(3000,window.close)
         sys.exit(app.exec())

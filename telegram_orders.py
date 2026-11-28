@@ -24,11 +24,13 @@ COMMANDS = (
     ('start', 'Главное меню и вход через Twitch'),
     ('profile', 'Профиль, заявки и средняя оценка'),
     ('pending', 'Трек в ожидании и код награды'),
+    ('queue', 'Узнать место в очереди по нику Twitch'),
     ('cancel', 'Отменить подготовку MP3'),
     ('unlink', 'Отвязать или сменить Twitch'),
     ('help', 'Все команды и инструкция'),
     ('streamer', 'Статус стримера и приём MP3'),
 )
+QUEUE_BUTTON = {'text': '📋 Узнать очередь', 'callback_data': 'queue'}
 
 
 def eligible_rewards(rewards, duration):
@@ -51,6 +53,7 @@ class TelegramOrders(TelegramClient):
         self.bot_id = self.token.split(':', 1)[0]
         self.logins = {}
         self.unlink_requests = {}
+        self.queue_requests = set()
         self.notices = Queue()
         with self.store.lock:
             self.store.db.executescript("""
@@ -125,19 +128,21 @@ class TelegramOrders(TelegramClient):
                 self.stop.wait(8)
 
     def apply_appearance(self):
+        command_marker = self.bot_id + ':queue'
         with self.store.lock:
-            if self.store.db.execute('SELECT 1 FROM tg_bot_appearance WHERE bot=?', (self.bot_id + ':streamer',)).fetchone():
+            if self.store.db.execute('SELECT 1 FROM tg_bot_appearance WHERE bot=?', (command_marker,)).fetchone():
                 return
         self.api('setMyCommands', commands=[
             {'command': name, 'description': description} for name, description in COMMANDS
         ])
         with self.store.lock:
             previously_branded = self.store.db.execute(
-                'SELECT 1 FROM tg_bot_appearance WHERE bot=?', (self.bot_id,)).fetchone()
+                'SELECT 1 FROM tg_bot_appearance WHERE bot IN (?, ?)',
+                (self.bot_id, self.bot_id + ':streamer')).fetchone()
         if not previously_branded:
             self.upload_appearance()
         with self.store.lock, self.store.db:
-            self.store.db.execute('INSERT OR IGNORE INTO tg_bot_appearance VALUES (?)', (self.bot_id + ':streamer',))
+            self.store.db.execute('INSERT OR IGNORE INTO tg_bot_appearance VALUES (?)', (command_marker,))
 
     def upload_appearance(self):
         self.api('setMyDescription', description=(
@@ -168,20 +173,50 @@ class TelegramOrders(TelegramClient):
     def send_menu(self, chat):
         account = self.account(chat)
         if not account:
-            return self.begin_login(chat)
+            try:
+                return self.begin_login(chat)
+            except ValueError as exc:
+                return self.send(chat, str(exc), [[QUEUE_BUTTON]])
         self.send(chat, f'<b>🎧 TWITCHTUNE</b>\n\nTwitch подключён · <b>{escape(account["login"])}</b>\n'
                   'Пришли MP3, чтобы подготовить заявку. Файл получит стример.', [
                       [{'text': '👤 Мой профиль', 'callback_data': 'profile'},
                        {'text': '🎵 Моя заявка', 'callback_data': 'pending'}],
+                      [QUEUE_BUTTON],
                       [{'text': '📖 Команды и помощь', 'callback_data': 'help'}],
                   ], html=True)
+
+    def ask_queue_nickname(self, chat):
+        self.queue_requests.add(chat)
+        self.send(chat, 'Напиши свой ник на Twitch, например @nickname.',
+                  [[{'text': '↩ Главное меню', 'callback_data': 'menu'}]])
+
+    def send_queue_positions(self, chat, text):
+        nickname = text.removeprefix('@')
+        if not re.fullmatch(r'\w{1,25}', nickname):
+            return self.send(chat, 'Пришли только ник Twitch, например @nickname.')
+        positions, waiting, playing, awaiting_rating = self.store.queue_positions(nickname)
+        self.queue_requests.discard(chat)
+        lines = []
+        if len(positions) == 1:
+            lines.append(f'Место в очереди: {positions[0]} из {waiting}.')
+        elif positions:
+            places = ', '.join(map(str, positions))
+            lines.append(f'Места в очереди: {places}. Всего ожидают: {waiting}.')
+        if playing:
+            lines.append('Одна из заявок сейчас играет.' if positions or awaiting_rating else 'Твоя заявка сейчас играет.')
+        if awaiting_rating:
+            lines.append('Есть заявка, которая ждёт оценки.')
+        if not lines:
+            lines.append('Для этого ника сейчас нет заявок в очереди.')
+        self.send(chat, f'@{nickname}\n' + '\n'.join(lines), [[QUEUE_BUTTON],
+                  [{'text': '↩ Главное меню', 'callback_data': 'menu'}]])
 
     def send_help(self, chat):
         commands = '\n'.join(f'/{name} — {description}' for name, description in COMMANDS)
         self.send(chat, '<b>📖 Команды TwitchTune</b>\n\n' + commands +
                   '\n\n<b>Как заказать трек</b>\nВойди через Twitch → пришли MP3 → добавь текст '
                   'или выбери «Текста нет» → вставь код в указанную награду Twitch.',
-                  [[{'text': '↩ Главное меню', 'callback_data': 'menu'}]], html=True)
+                  [[QUEUE_BUTTON], [{'text': '↩ Главное меню', 'callback_data': 'menu'}]], html=True)
 
     def ask_unlink(self, chat):
         account = self.account(chat)
@@ -303,6 +338,7 @@ class TelegramOrders(TelegramClient):
                   '</code>. После этого вернись сюда и нажми «Проверить вход».', [
                       [{'text': 'Войти через Twitch', 'url': pending['url']}],
                       [{'text': '✓ Проверить вход', 'callback_data': 'login'}],
+                      [QUEUE_BUTTON],
                       [{'text': '📖 Команды и помощь', 'callback_data': 'help'}],
                   ], html=True)
 
@@ -515,6 +551,9 @@ class TelegramOrders(TelegramClient):
                 except TelegramError:
                     pass
                 action = callback.get('data', '')
+                if action == 'queue':
+                    return self.ask_queue_nickname(chat)
+                self.queue_requests.discard(chat)
                 if action == 'login':
                     return self.finish_login(chat)
                 if action == 'profile':
@@ -536,12 +575,16 @@ class TelegramOrders(TelegramClient):
                 return
             text = message.get('text', '').strip()
             command = text.split(maxsplit=1)[0].lower() if text.startswith('/') else ''
+            if command == '/queue':
+                return self.ask_queue_nickname(chat)
+            if command:
+                self.queue_requests.discard(chat)
+            elif text and chat in self.queue_requests:
+                return self.send_queue_positions(chat, text)
             if command == '/help':
                 return self.send_help(chat)
             account = self.account(chat)
-            if not account:
-                return self.begin_login(chat)
-            if command == '/start':
+            if not account or command == '/start':
                 return self.send_menu(chat)
             if command == '/profile':
                 return self.send_profile(chat)
@@ -555,6 +598,7 @@ class TelegramOrders(TelegramClient):
                 return self.send(chat, 'Подготовка MP3 отменена.' if self.cancel(chat) else 'Нет MP3 в ожидании.')
             media = extract_mp3(message)
             if media:
+                self.queue_requests.discard(chat)
                 if media['date'] <= time.time() - MAX_AGE:
                     return
                 return self.stage(chat, account, dict(media, kind='audio' if message.get('audio') else 'document'))
@@ -595,7 +639,7 @@ class TelegramOrders(TelegramClient):
                 ident = self.store.add_telegram_mp3(
                     dict(order) | {'path': str(path)}, event.get('user_name') or twitch_id,
                     redemption, selected[0], selected[2], reward_id=reward_id,
-                    reward_priority=reward_priority)
+                    reward_priority=reward_priority, viewer_login=event.get('user_login'))
             except ValueError as exc:
                 self.notices.put((order['telegram'], 'Заявка не добавлена. ' + str(exc)))
                 raise
