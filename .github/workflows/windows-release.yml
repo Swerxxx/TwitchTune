@@ -14,7 +14,7 @@ permissions:
   contents: write
 concurrency:
   group: windows-release
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Retry Windows release:') }}
 jobs:
   release:
     runs-on: windows-2022
@@ -47,6 +47,7 @@ jobs:
           "TT_RELEASE_VERSION=$version" >> $env:GITHUB_ENV
           python tools/prepare_binary_release.py stamp --version "$version" --repository "$env:GITHUB_REPOSITORY"
       - name: Offline checks
+        timeout-minutes: 8
         shell: pwsh
         env:
           QT_QPA_PLATFORM: offscreen

@@ -57,9 +57,13 @@ class AppTests(unittest.TestCase):
 
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory()
+        notification_player = Mock(MediaStatus=QMediaPlayer.MediaStatus)
+        notification_player.return_value.source.return_value = QUrl()
         self.patches = [patch.object(module, 'APP', Path(self.folder.name)),
                         patch.object(module, 'Downloader', FakeDownloader),
                         patch.object(module, 'TwitchClient', FakeClient),
+                        patch('order_notifications.QAudioOutput'),
+                        patch('order_notifications.QMediaPlayer', notification_player),
                         patch.object(module, 'load_saved_cover', return_value=''),
                         patch.object(module, 'load_album_cover', return_value=''),
                         patch.object(module, 'LyricsClient', FakeLyrics),
