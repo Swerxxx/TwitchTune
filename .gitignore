@@ -1,4 +1,8 @@
 __pycache__/
+.wrangler/
+.dev.vars
+.dev.vars.*
+/telegram-test-profile/
 *.pyc
 .venv/
 build/

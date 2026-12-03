@@ -10,8 +10,9 @@ from unittest.mock import Mock, patch
 from threading import Event
 from types import SimpleNamespace
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from PySide6.QtCore import QThread, QUrl, Qt
-from PySide6.QtWidgets import QApplication, QDialog
+from PySide6.QtCore import QPoint, QThread, QUrl, Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QDialog, QPushButton
 from PySide6.QtMultimedia import QMediaPlayer
 import app as module
 
@@ -28,11 +29,15 @@ class FakePlayer:
     def __init__(self):
         self.state = QMediaPlayer.StoppedState
         self.source = QUrl()
+        self.playhead = 0
     def play(self): self.state = QMediaPlayer.PlayingState
     def pause(self): self.state = QMediaPlayer.PausedState
     def stop(self): self.state = QMediaPlayer.StoppedState
     def setSource(self, source): self.source = source
     def playbackState(self): return self.state
+    def position(self): return self.playhead
+    def duration(self): return 12000
+    def setPosition(self, value): self.playhead = value
 
 
 class FakeClient:
@@ -95,8 +100,129 @@ class AppTests(unittest.TestCase):
         self.window.refresh()
         return ident
 
+    def test_instrumental_switch_keeps_request_position_and_pause(self):
+        ident = self.ready()
+        window = self.window
+        original = window.store.get(ident)['path']
+        window.play_row(window.store.get(ident))
+        window.player.pause()
+        window.player.setPosition(7520)
+        alternate = Path(self.folder.name) / 'instrumental.mp3'
+        alternate.touch()
+        with patch.object(window, 'run_async') as work:
+            window.toggle_instrumental()
+        work.call_args.args[1](alternate)
+        window.player.setPosition(0)
+        window.media_status(QMediaPlayer.LoadedMedia)
+        self.assertEqual(window.player.source.toLocalFile(), str(alternate))
+        self.assertEqual(window.player.position(), 7520)
+        self.assertNotEqual(window.player.playbackState(), QMediaPlayer.PlayingState)
+        self.assertEqual(window.current, ident)
+        self.assertEqual(window.mix_button.text(), 'Оригинал')
+        window.toggle()
+        window.toggle_instrumental()
+        window.player.setPosition(0)
+        window.media_status(QMediaPlayer.LoadedMedia)
+        self.assertEqual(window.player.source.toLocalFile(), original)
+        self.assertEqual(window.player.position(), 7520)
+        self.assertEqual(window.player.playbackState(), QMediaPlayer.PlayingState)
+
+    def test_old_instrumental_job_cannot_switch_new_track(self):
+        window = self.window
+        first, second = self.ready(), self.ready('second')
+        window.play_row(window.store.get(first))
+        with patch.object(window, 'run_async') as work:
+            window.toggle_instrumental()
+        window.play_row(window.store.get(second))
+        work.call_args.args[1](Path(self.folder.name) / 'old.mp3')
+        self.assertEqual(window.player.source.toLocalFile(), window.store.get(second)['path'])
+        self.assertTrue(window.mix_button.isEnabled())
+
+    def test_guilty_knight_uses_every_palette_and_preserves_choice(self):
+        window = self.window
+        window.interface_style_picker.setCurrentIndex(window.interface_style_picker.findData('guilty_knight'))
+        self.assertEqual(window.nav_buttons[0].text(), 'Очередь')
+        window.resize(1170, 770)
+        for key, palette in module.THEMES.items():
+            window.apply_theme(key)
+            self.assertIn(palette['accent'], window.styleSheet())
+            self.assertFalse(window.centralWidget().grab().isNull())
+        self.assertEqual(module.load_config(module.APP)['interface_style'], 'guilty_knight')
+
+    def test_settings_categories_show_their_controls_and_restore_the_workspace(self):
+        window = self.window
+        window.show()
+        window.nav_buttons[3].click()
+        controls = {'appearance': window.interface_style_picker, 'stream': window.order_notifications,
+                    'telegram': window.private_bot_status, 'music': window.yandex_settings,
+                    'updates': window.binary_updates, 'games': window.iq_test_button}
+        for key, control in controls.items():
+            button, scroll = window.settings_sections[key]
+            button.click()
+            self.assertIs(window.settings_pages.currentWidget(), scroll)
+            self.assertTrue(control.isVisible())
+            self.assertEqual(sum(item[0].isChecked() for item in window.settings_sections.values()), 1)
+            for other in controls.keys() - {key}:
+                self.assertFalse(controls[other].isVisible())
+        self.assertFalse(window.review_panel.isVisible())
+        self.assertFalse(window.request_panel.isVisible())
+        window.open_lyrics_cloud_settings()
+        self.assertTrue(window.lyrics_cloud_settings.isVisible())
+        self.assertTrue(window.settings_sections['music'][0].isChecked())
+        window.nav_buttons[0].click()
+        self.assertTrue(window.review_panel.isVisible())
+        self.assertTrue(window.request_panel.isVisible())
+
+    def test_portable_y2k_style_uses_all_palettes_at_minimum_size(self):
+        window = self.window
+        window.show()
+        window.resize(1040, 700)
+        window.interface_style_picker.setCurrentIndex(window.interface_style_picker.findData('portable_y2k'))
+        self.assertEqual(window.workspace_screen.objectName(), 'portableScreen')
+        for key, palette in module.THEMES.items():
+            window.apply_theme(key)
+            self.assertEqual(window.play.ink('#c6f52b').name(), palette['accent'])
+            window.open_settings('appearance')
+            self.application.processEvents()
+            _, scroll = window.settings_sections['appearance']
+            self.assertLessEqual(scroll.widget().width(), scroll.viewport().width())
+            self.assertFalse(window.grab().isNull())
+            window.nav_buttons[0].click()
+        self.assertEqual(module.load_config(module.APP)['interface_style'], 'portable_y2k')
+        window.interface_style_picker.setCurrentIndex(window.interface_style_picker.findData('classic'))
+        self.assertEqual(window.workspace_screen.objectName(), 'metal')
+
+    def test_cloud_bot_connects_from_telegram_settings_and_resumes_with_saved_key(self):
+        window = self.window
+        window.cfg['client_id'] = 'client-id'
+        window.show()
+        window.open_settings('telegram')
+        _, page = window.settings_sections['telegram']
+        button = next(item for item in page.findChildren(QPushButton)
+                      if item.text() == 'Подключить облачного бота')
+        self.assertTrue(button.isVisible())
+        origin = 'https://test-worker.example.com'
+        sync_key = 'test-key-' + 'a' * 32
+        with patch.object(module, 'CloudTelegram') as cloud, \
+             patch.object(module.QInputDialog, 'getText', side_effect=[(origin, True), (sync_key, True)]), \
+             patch.object(module.keyring, 'set_password') as save_key:
+            cloud.return_value.thread.is_alive.return_value = False
+            button.click()
+        cloud.return_value.start.assert_called_once()
+        save_key.assert_called_once_with(module.SYNC_SERVICE, origin, sync_key)
+        config = module.load_config(module.APP)
+        self.assertEqual(config['telegram_cloud_origin'], origin)
+        self.assertTrue(config['telegram_mp3_enabled'])
+        self.assertNotIn(sync_key, (module.APP / 'settings.json').read_text(encoding='utf-8'))
+        with patch.object(module.keyring, 'get_password', return_value=sync_key) as read_key, \
+             patch.object(window, 'start_cloud_bot') as reconnect:
+            window.start_private_bot_if_ready()
+        read_key.assert_called_once_with(module.SYNC_SERVICE, origin)
+        reconnect.assert_called_once_with(origin, sync_key)
+
     def test_minigames_settings_buttons_and_iq_full_exit(self):
         self.window.nav_buttons[3].click()
+        self.window.settings_sections['games'][0].click()
         self.window.show()
         self.assertTrue(self.window.iq_test_button.isVisible())
         self.assertTrue(self.window.anime_quiz_button.isVisible())
@@ -158,11 +284,14 @@ class AppTests(unittest.TestCase):
         start(True)
         start(False)
         self.assertEqual(module.load_config(module.APP)['volume'], 45)
-        with patch.object(module, 'VERSION', '1.1.12'):
+        major, minor, patch_number = map(int, current.split('.'))
+        previous = '0.0.0'
+        following = f'{major}.{minor}.{patch_number + 1}'
+        with patch.object(module, 'VERSION', previous):
             start(False)
-        with patch.object(module, 'VERSION', '1.1.14'), patch.object(module, 'notes_text', return_value='Новый выпуск'):
+        with patch.object(module, 'VERSION', following), patch.object(module, 'notes_text', return_value='Новый выпуск'):
             start(True)
-        self.assertEqual(module.load_config(module.APP)['last_release_notes_version'], '1.1.14')
+        self.assertEqual(module.load_config(module.APP)['last_release_notes_version'], following)
 
     def test_new_twitch_request_notifies_once_and_manual_add_is_silent(self):
         event = dict(id='track-notice', user_name='Viewer', user_id='42',
@@ -469,7 +598,7 @@ class AppTests(unittest.TestCase):
         next_id = self.ready('next_viewer')
         self.window.albums_panel.open_album(album)
         self.assertEqual(self.window.selected()['id'], parent['id'])
-        for spin in self.window.criterion_spins.values(): spin.setValue(4)
+        for slider in self.window.criterion_sliders.values(): slider.setValue(4)
         self.window.next_track()
         self.assertEqual(self.window.current, parent['id'])
         self.assertEqual(self.window.playing_track_id(), ids[0])
@@ -482,7 +611,7 @@ class AppTests(unittest.TestCase):
         self.assertEqual(self.window.store.get(next_id)['status'],'Готово')
         self.assertEqual(self.window.store.get(parent['id'])['status'], 'Ждёт оценки')
         self.assertEqual(self.window.history_list.count(), 0)
-        self.assertTrue(all(s.value()==4 for s in self.window.criterion_spins.values()))
+        self.assertTrue(all(slider.score() == 4 for slider in self.window.criterion_sliders.values()))
         self.window.save_rating()
         self.assertIsNone(self.window.current)
         self.assertEqual(self.window.history_list.count(), 1)
@@ -509,7 +638,7 @@ class AppTests(unittest.TestCase):
         self.assertIsNone(self.window.current)
         self.assertEqual(len(self.window.store.rows()), 1)
         self.window.albums_panel.open_album(album)
-        for spin in self.window.criterion_spins.values():spin.setValue(6)
+        for slider in self.window.criterion_sliders.values(): slider.setValue(6)
         self.window.save_rating()
         self.assertEqual(self.window.store.get(parent['id'])['status'], 'Пропущено')
 
@@ -670,7 +799,7 @@ class AppTests(unittest.TestCase):
     def test_review_draft_survives_background_refresh_and_persists(self):
         ident = self.ready()
         self.window.list.setCurrentRow(0)
-        for spin in self.window.criterion_spins.values(): spin.setValue(6)
+        for slider in self.window.criterion_sliders.values(): slider.setValue(6)
         self.window.comment.setText('Мой комментарий')
         self.window.handle_event('queue', None)
         self.assertEqual(self.window.comment.text(), 'Мой комментарий')
@@ -681,26 +810,94 @@ class AppTests(unittest.TestCase):
         self.assertEqual(self.window.selected()['id'], ident)
         self.assertEqual(self.window.comment.text(), 'Мой комментарий')
 
+    def test_rating_slider_drag_updates_score_and_readout(self):
+        self.ready()
+        self.window.list.setCurrentRow(0)
+        self.window.show()
+        self.application.processEvents()
+        slider = self.window.criterion_sliders['beat']
+        self.assertEqual((slider.minimum(), slider.maximum()), (1, 6))
+        self.assertIsNone(slider.score())
+        self.assertEqual(self.window.criterion_values['beat'].text(), '—')
+        left = QPoint(5, slider.height() // 2)
+        right = QPoint(slider.width() - 3, left.y())
+        QTest.mousePress(slider, Qt.LeftButton, pos=left)
+        self.assertEqual(slider.score(), 1)
+        QTest.mouseMove(slider, right)
+        QTest.mouseRelease(slider, Qt.LeftButton, pos=right)
+        self.assertEqual(slider.score(), 6)
+        self.assertEqual(self.window.criterion_values['beat'].text(), '6')
+        self.assertFalse(self.window.save_rating_btn.isEnabled())
+
+    def test_editing_old_review_comment_preserves_rating_until_scores_change(self):
+        from ratings import details
+
+        ident = self.ready()
+        old_scores = dict.fromkeys(self.window.criterion_sliders, 7)
+        self.window.store.rate_criteria(ident, old_scores, maximum=10)
+        self.window.refresh()
+        self.window.list.setCurrentRow(0)
+        self.assertEqual(self.window.rating_total.text(), '48 / 66')
+        self.assertEqual(self.window.criterion_sliders['text'].score(), 4)
+        self.window.comment.setText('Комментарий')
+        self.window.save_rating()
+        stored = self.window.store.get(ident)
+        self.assertEqual(stored['rating'], 48)
+        self.assertEqual(stored['comment'], 'Комментарий')
+        self.assertEqual(details(stored)['scores'], old_scores)
+        self.window.criterion_sliders['beat'].setValue(6)
+        self.window.save_rating()
+        stored = self.window.store.get(ident)
+        self.assertEqual(stored['rating'], 48)
+        self.assertEqual(details(stored)['version'], 1)
+        self.assertEqual(details(stored)['scores']['beat'], 6)
+
+    def test_beat_mode_uses_its_own_criteria_and_keeps_track_draft(self):
+        from ratings import details, review_mode, summary
+
+        ident = self.ready()
+        self.window.list.setCurrentRow(0)
+        self.window.criterion_sliders['beat'].setValue(5)
+        self.window.review_mode_buttons['beat'].click()
+        self.assertEqual(self.window.rating_mode, 'beat')
+        self.assertTrue(self.window.text_rating_enabled.isHidden())
+        self.assertTrue(all(slider.maximum() == 6 for slider in self.window.beat_sliders.values()))
+        for slider in self.window.beat_sliders.values():
+            slider.setValue(6)
+        self.window.review_mode_buttons['track'].click()
+        self.assertEqual(self.window.criterion_sliders['beat'].score(), 5)
+        self.assertFalse(self.window.save_rating_btn.isEnabled())
+        self.window.review_mode_buttons['beat'].click()
+        self.window.refresh()
+        self.assertEqual(self.window.rating_total.text(), '66 / 66')
+        self.window.save_rating()
+        row = self.window.store.get(ident)
+        self.assertEqual(review_mode(details(row)), 'beat')
+        self.assertIn('Ударные: 6/6', summary(row))
+        self.window.load_rating()
+        self.assertEqual(self.window.rating_mode, 'beat')
+        self.assertEqual(self.window.beat_sliders['melody'].score(), 6)
+
     def test_without_text_reaches_66_and_restores_excluded_score(self):
         ident = self.ready()
         self.window.list.setCurrentRow(0)
         self.assertFalse(self.window.save_rating_btn.isEnabled())
         for key in ('beat', 'flow', 'vibe', 'mix'):
-            self.window.criterion_spins[key].setValue(6)
+            self.window.criterion_sliders[key].setValue(6)
         self.assertEqual(self.window.rating_total.text(), '— / 66')
         self.window.text_rating_enabled.setChecked(False)
         self.assertEqual(self.window.rating_total.text(), '66 / 66')
-        self.assertFalse(self.window.criterion_spins['text'].isEnabled())
+        self.assertFalse(self.window.criterion_sliders['text'].isEnabled())
         self.window.save_rating()
         self.window.load_rating()
         self.assertFalse(self.window.text_rating_enabled.isChecked())
         self.assertEqual(self.window.store.get(ident)['rating'], 66)
         self.window.text_rating_enabled.setChecked(True)
         self.assertFalse(self.window.save_rating_btn.isEnabled())
-        self.window.criterion_spins['text'].setValue(1)
+        QTest.keyClick(self.window.criterion_sliders['text'], Qt.Key_Home)
         self.assertEqual(self.window.rating_total.text(), '55 / 66')
         self.window.refresh()
-        self.assertEqual(self.window.criterion_spins['text'].value(), 1)
+        self.assertEqual(self.window.criterion_sliders['text'].value(), 1)
 
     def test_legacy_rating_is_shown_without_invented_criteria(self):
         ident = self.ready()
@@ -708,7 +905,7 @@ class AppTests(unittest.TestCase):
         self.window.refresh()
         self.window.list.setCurrentRow(0)
         self.assertIn('9/10', self.window.rating_hint.text())
-        self.assertTrue(all(spin.value() == 0 for spin in self.window.criterion_spins.values()))
+        self.assertTrue(all(slider.score() is None for slider in self.window.criterion_sliders.values()))
         self.assertFalse(self.window.save_rating_btn.isEnabled())
         self.assertIn('Средний балл: 59.89/66', self.window.profiles.item(0).text())
         self.assertEqual(self.window.comment.text(), 'старый отзыв')
@@ -1065,7 +1262,8 @@ class AppTests(unittest.TestCase):
     def test_settings_palettes_apply_without_interrupting_playback(self):
         from theme import THEMES
         ident = self.ready()
-        self.window.play_row(self.window.store.get(ident))
+        with patch.object(self.window, 'start_lyrics_lookup'), patch.object(self.window, 'ensure_cover'):
+            self.window.play_row(self.window.store.get(ident))
         self.window.volume.setValue(37)
         self.window.nav_buttons[3].click()
         self.assertEqual(self.window.tabs.currentIndex(), 3)
@@ -1138,7 +1336,7 @@ class AppTests(unittest.TestCase):
     def test_finished_song_leaves_queue_and_keeps_review_draft(self):
         first, second = self.ready('a'), self.ready('b')
         self.window.list.setCurrentRow(0)
-        for spin in self.window.criterion_spins.values(): spin.setValue(4)
+        for slider in self.window.criterion_sliders.values(): slider.setValue(4)
         self.window.comment.setText('Отзыв после прослушивания')
         self.window.next_track()
         self.window.media_status(QMediaPlayer.EndOfMedia)
@@ -1162,7 +1360,7 @@ class AppTests(unittest.TestCase):
         self.assertEqual(self.window.list.count(), 0)
         self.window.tabs.setCurrentIndex(2)
         self.window.history_list.setCurrentRow(0)
-        for spin in self.window.criterion_spins.values(): spin.setValue(6)
+        for slider in self.window.criterion_sliders.values(): slider.setValue(6)
         self.window.comment.setText('Комментарий в истории')
         self.window.save_rating()
         self.assertEqual(self.window.store.get(ident)['comment'], 'Комментарий в истории')
@@ -1170,7 +1368,7 @@ class AppTests(unittest.TestCase):
         self.window.select_history_track(self.window.profile_history.item(0))
         self.assertEqual(self.window.tabs.currentIndex(), 2)
         self.assertEqual(self.window.selected()['id'], ident)
-        self.assertEqual(self.window.criterion_spins['text'].value(), 6)
+        self.assertEqual(self.window.criterion_sliders['text'].value(), 6)
 
     def test_history_top_ranks_both_rating_scales_and_searches_titles(self):
         from test_albums import album_metadata
@@ -1181,13 +1379,13 @@ class AppTests(unittest.TestCase):
             return ident
 
         current_max = finished('Северный ветер')
-        self.window.store.rate_criteria(current_max, dict.fromkeys(self.window.criterion_spins, 6))
+        self.window.store.rate_criteria(current_max, dict.fromkeys(self.window.criterion_sliders, 6))
         legacy_max = finished('Белый шум', track='Ветер с моря')
         self.window.store.rate(legacy_max, 10)
         legacy_nine = finished('Тихий ветер')
         self.window.store.rate(legacy_nine, 9)
         current_lower = finished('Летний ветер')
-        self.window.store.rate_criteria(current_lower, dict.fromkeys(self.window.criterion_spins, 5))
+        self.window.store.rate_criteria(current_lower, dict.fromkeys(self.window.criterion_sliders, 5))
         unrated = finished('Ветер без оценки')
         album, _ = self.window.store.add_album(album_metadata(), Path(self.folder.name) / 'album')
         album_row = self.window.store.album_request(album)
@@ -1290,6 +1488,40 @@ class AppTests(unittest.TestCase):
         self.assertEqual(dialog.body.toPlainText(), 'Найденный текст')
         self.assertIn('LRCLIB', dialog.source_label.text())
         dialog.reject()
+
+    def test_cloud_settings_and_reader_use_saved_key_and_open_verified_page(self):
+        from lyrics_window import LyricsDialog
+
+        settings = self.window.lyrics_cloud_settings
+        field = next(field for field in settings.findChildren(module.QLineEdit)
+                     if field.accessibleName() == 'API-ключ Serper')
+        self.assertEqual(field.echoMode(), module.QLineEdit.Password)
+        field.setText('dummy-key-for-tests-only')
+        with patch('lyrics_cloud.keyring.set_password') as setter:
+            settings.update_key('serper', field)
+        setter.assert_called_once_with('TwitchTune.LyricsSearch', 'serper', 'dummy-key-for-tests-only')
+        self.assertFalse(field.text())
+        self.assertNotIn('dummy-key-for-tests-only', (module.APP / 'settings.json').read_text(encoding='utf-8'))
+
+        row = dict(id='test', title='Artist — Song', artist='Artist', track='Song', duration=60)
+        result = dict(artistName='Artist', trackName='Song', linkOnly=True, source='Genius',
+                      searchProvider='Serper', sourceUrl='https://genius.com/Artist-song-lyrics')
+        client = Mock()
+        client.search.return_value = [result]
+        dialog = LyricsDialog(row, client, self.window, [])
+        try:
+            dialog.track.setText('https://youtu.be/ABCDEFGHIJK')
+            with patch.object(self.window, 'run_async', side_effect=lambda fn, done, failed=None: done(fn())):
+                dialog.cloud_search.click()
+            self.assertEqual(client.search.call_args.args[1], 'https://youtu.be/ABCDEFGHIJK')
+            self.assertTrue(client.search.call_args.kwargs['cloud_only'])
+            dialog.versions.setCurrentIndex(0)
+            self.assertIn('Serper', dialog.source_label.text())
+            with patch('lyrics_window.QDesktopServices.openUrl') as open_url:
+                dialog.open_source.click()
+            self.assertEqual(open_url.call_args.args[0].toString(), result['sourceUrl'])
+        finally:
+            dialog.reject()
 
     def test_lyrics_refresh_failure_keeps_previous_text_visible(self):
         from lyrics import LyricsError
@@ -1446,6 +1678,7 @@ class AppTests(unittest.TestCase):
         self.assertFalse(self.window.vk_settings_button.isHidden())
         self.window.vk_settings_button.click()
         self.assertEqual(self.window.tabs.currentIndex(),3)
+        self.assertTrue(self.window.settings_sections['music'][0].isChecked())
         settings.disconnect()
         self.assertEqual(module.load_config(module.APP)['vk_auth'],'')
         self.assertFalse(settings.check.isEnabled())
@@ -1459,6 +1692,7 @@ class AppTests(unittest.TestCase):
         self.assertIn('Вход Яндекса не найден', self.window.download_error.text())
         self.window.yandex_settings_button.click()
         self.assertEqual(self.window.tabs.currentIndex(), 3)
+        self.assertTrue(self.window.settings_sections['music'][0].isChecked())
         self.window.store.update(ident, error='', status='Ожидает загрузки')
         self.window.refresh()
         self.assertTrue(self.window.download_error_box.isHidden())

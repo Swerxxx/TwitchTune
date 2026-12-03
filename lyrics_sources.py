@@ -24,7 +24,7 @@ class GeniusHTML(HTMLParser):
         attrs=dict(attrs)
         active=self.stack[-1][1] if self.stack else False
         skip=self.stack[-1][2] if self.stack else False
-        active=active or attrs.get('data-lyrics-container')=='true' or 'lyrics' in attrs.get('class','').split()
+        active=active or attrs.get('data-lyrics-container')=='true' or 'lyrics' in (attrs.get('class') or '').split()
         skip=skip or attrs.get('data-exclude-from-selection')=='true' or tag in ('script','style','button')
         if active and not skip and tag in ('br','p','div'):
             self.parts.append('\n')

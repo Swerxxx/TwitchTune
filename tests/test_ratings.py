@@ -52,6 +52,22 @@ class RatingsTests(unittest.TestCase):
             calculate(dict(beat=6, flow=6, vibe=6, mix=6))
         self.assertEqual(calculate(dict(beat=6, flow=6, vibe=6, mix=6), False), 66)
 
+    def test_sliders_store_each_score_and_keep_total_scale(self):
+        store = QueueStore(':memory:')
+        self.addCleanup(store.db.close)
+        ident = store.add('https://youtu.be/slider', 'viewer')
+        scores = dict(text=10, beat=8, flow=1, vibe=9, mix=4)
+        self.assertEqual(store.rate_criteria(ident, scores, False, maximum=10), 39)
+        row = store.get(ident)
+        self.assertEqual(details(row)['scores'], scores)
+        self.assertIn('Бит: 8/10', summary(row))
+        self.assertIn('Текст: не оценивается', summary(row))
+        self.assertEqual(calculate(dict.fromkeys(dict(CRITERIA), 1), maximum=10), 11)
+        self.assertEqual(calculate(dict.fromkeys(dict(CRITERIA), 10), maximum=10), 66)
+        for score in (0, 11, 5.5):
+            with self.assertRaises(ValueError):
+                calculate(dict(scores, beat=score), maximum=10)
+
     def test_migration_preserves_legacy_and_new_reviews_survive_restart(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / 'queue.sqlite3'

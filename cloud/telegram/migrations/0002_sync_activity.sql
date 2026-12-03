@@ -1,0 +1,2 @@
+ALTER TABLE bot_settings ADD COLUMN online_until INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE viewer_accounts ADD COLUMN stats_requested INTEGER NOT NULL DEFAULT 0;

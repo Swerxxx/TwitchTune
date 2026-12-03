@@ -8,7 +8,7 @@ from PySide6.QtCore import Qt,QTimer
 from PySide6.QtWidgets import QGroupBox,QVBoxLayout,QHBoxLayout,QLabel,QPushButton,QLineEdit,QMessageBox,QProgressBar
 from core import save_config
 from release_version import VERSION,UPDATE_URL
-from binary_updates import UpdateError,https_url,version_tuple,read_manifest,download_package,stage_package,launch_installer
+from binary_updates import UpdateError,https_url,version_tuple,read_manifest,download_package,stage_package,launch_installer,packaged_windows
 
 
 class BinaryUpdateSettings(QGroupBox):
@@ -16,7 +16,7 @@ class BinaryUpdateSettings(QGroupBox):
         super().__init__('ОБНОВЛЕНИЯ ПРИЛОЖЕНИЯ')
         self.owner,self.data=owner,Path(data);self.manifest=None;self.busy=False;self.generation=0
         self.url=UPDATE_URL or str(owner.cfg.get('update_manifest_url') or '')
-        self.frozen=bool(getattr(sys,'frozen',False) and sys.platform=='win32')
+        self.frozen=packaged_windows()
         layout=QVBoxLayout(self);layout.addWidget(QLabel('Установленная версия: '+VERSION))
         self.status=QLabel('');self.status.setWordWrap(True);self.status.setTextFormat(Qt.PlainText);layout.addWidget(self.status)
         self.channel=QLineEdit(self.url);self.channel.setPlaceholderText('HTTPS-адрес latest.json · задаёт автор программы')

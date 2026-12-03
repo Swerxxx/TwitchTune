@@ -8,7 +8,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from yt_dlp import YoutubeDL
 from core import QueueStore
 from media import Downloader
-from vk_audio import audio_record,vk_audio_id,playable_url,extract_vk_audio,TwitchTuneVKAudioIE,VKAudioError
+from vk_audio import audio_record,vk_audio_id,vk_audio_url,playable_url,extract_vk_audio,TwitchTuneVKAudioIE,VKAudioError
 
 URL='https://vk.ru/audio-2001062996_148062996'
 STREAM='https://psv4.vkuseraudio.net/test.mp3'
@@ -33,6 +33,15 @@ class VKAudioTests(unittest.TestCase):
         self.assertTrue(TwitchTuneVKAudioIE.suitable(signed))
         for url in (signed+'/wrong',signed+'_extra',signed+'.bad'):
             self.assertFalse(vk_audio_id(url))
+    def test_music_and_embedded_share_links_keep_track_and_key(self):
+        track = 'audio-2001062996_148062996_TestAccessKey123'
+        self.assertEqual(vk_audio_url(f'https://music.vk.com/catalog?z=%2F{track}'), f'https://vk.ru/{track}')
+        self.assertEqual(vk_audio_url(f'https://vk.com/wall7_8?audio={track.removeprefix("audio")}'),
+                         f'https://vk.com/{track}')
+        for url in (f'https://vk.com/?z={track}&audio=7_8', f'https://vk.com:99/{track}',
+                    f'https://name@vk.com/{track}', 'https://music.vk.ru/album/1_2'):
+            self.assertEqual(vk_audio_url(url), '')
+
     def test_shared_key_survives_authenticated_mobile_and_desktop_requests(self):
         signed=URL+'_TestAccessKey123'
         with YoutubeDL({'quiet':True,'no_warnings':True},auto_init=False) as ydl,patch('vk_audio.attach_vk_session',return_value=True),patch.object(TwitchTuneVKAudioIE,'_download_webpage',side_effect=['<html>New shell</html>',page()]) as fetch:
@@ -97,7 +106,7 @@ class VKAudioTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             store=QueueStore(Path(folder)/'queue.db')
             try:
-                shared_url=URL+'_TestAccessKey123'
+                shared_url = 'https://music.vk.com/catalog?z=' + URL.split('/')[-1] + '_TestAccessKey123'
                 ident=store.add(shared_url,'Viewer',max_duration=150)
                 path=Path(folder)/(ident+'.mp3')
                 shutil.copyfile(Path(__file__).parent/'fixtures'/'silence-6s.mp3',path)
@@ -108,7 +117,8 @@ class VKAudioTests(unittest.TestCase):
                 down=Downloader.__new__(Downloader);down.store=store;down.folder=Path(folder);down.stop=Event();down.emit=Mock()
                 with patch('media.YoutubeDL',return_value=ydl),patch('media.extract_vk_audio',side_effect=extract) as vk,patch('media.download_cover',return_value=''):
                     down.download(store.get(ident))
-                vk.assert_called_once();ydl.extract_info.assert_not_called()
+                self.assertEqual(vk.call_args.args[1], URL + '_TestAccessKey123')
+                ydl.extract_info.assert_not_called()
                 row=store.get(ident)
                 self.assertEqual(row['status'],'Готово');self.assertEqual(row['source'],'VK')
                 self.assertEqual(row['url'],shared_url);self.assertEqual(row['viewer'],'Viewer');self.assertEqual(row['max_duration'],150)

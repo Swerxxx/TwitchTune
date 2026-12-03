@@ -1,0 +1,136 @@
+import assert from 'node:assert/strict';
+import { readFile, readdir } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const require = createRequire(import.meta.url);
+const { Miniflare, convertV4MiniflareOptions } = require(process.env.TWITCHTUNE_MINIFLARE_DIR || 'miniflare');
+const mp3 = await readFile(new URL('../../tests/fixtures/silence-6s.mp3', import.meta.url));
+
+test('Telegram draft, Twitch identity, desktop validation and single-use redemption', async t => {
+  const messages = [];
+  const modules = await Promise.all(['worker.mjs', 'bot.mjs', 'store.mjs'].map(async name => {
+    const url = new URL('./' + name, import.meta.url);
+    return { type: 'ESModule', path: fileURLToPath(url), contents: await readFile(url, 'utf8') };
+  }));
+  const options = {
+    name: 'telegram-test',
+    modules,
+    modulesRoot: fileURLToPath(new URL('./', import.meta.url)),
+    compatibilityDate: '2026-11-30',
+    d1Databases: ['DB'],
+    bindings: {
+      DESKTOP_SYNC_KEY: 'test-key-' + 'a'.repeat(32),
+      TELEGRAM_WEBHOOK_SECRET: 'test-webhook',
+      TELEGRAM_BOT_TOKEN: '123:fake',
+    },
+    outboundService: async request => {
+      const { hostname, pathname } = new URL(request.url);
+      if (hostname === 'id.twitch.tv') {
+        switch (pathname) {
+          case '/oauth2/device':
+            return Response.json({ device_code: 'test-device', user_code: 'ABCDEFGH',
+              verification_uri: 'https://www.twitch.tv/activate?public=true&device-code=ABCDEFGH', interval: 5 });
+          case '/oauth2/token': return Response.json({ access_token: 'mock-access-token' });
+          case '/oauth2/validate': return Response.json({ client_id: 'mock', user_id: '2020', login: 'viewer' });
+        }
+      }
+      if (hostname === 'api.telegram.org') {
+        const method = pathname.split('/').at(-1);
+        if (method === 'file_0.mp3') return new Response(mp3);
+        if (method === 'sendMessage') messages.push(await request.json());
+        if (method === 'getFile') {
+          return Response.json({ ok: true, result: { file_path: 'documents/file_0.mp3', file_size: mp3.length } });
+        }
+        if (['sendMessage', 'answerCallbackQuery'].includes(method)) return Response.json({ ok: true });
+      }
+      return new Response('Unexpected upstream route', { status: 501 });
+    },
+  };
+  const runtime = new Miniflare(convertV4MiniflareOptions ? convertV4MiniflareOptions(options) : options);
+  t.after(() => runtime.dispose());
+  const db = await runtime.getD1Database('DB');
+  const migrations = new URL('./migrations/', import.meta.url);
+  for (const migration of (await readdir(migrations)).sort()) {
+    const sql = await readFile(new URL(migration, migrations), 'utf8');
+    await db.batch(sql.split(';').map(statement => statement.trim()).filter(Boolean).map(statement => db.prepare(statement)));
+  }
+  const dispatch = (path, params) => runtime.dispatchFetch('http://localhost' + path, params);
+  const post = (path, body, headers = {}) => dispatch(path, {
+    method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body),
+  });
+  const syncKey = { authorization: 'Bearer test-key-' + 'a'.repeat(32) };
+  const webhookKey = { 'X-Telegram-Bot-Api-Secret-Token': 'test-webhook' };
+  const desktop = (path, body) => post('/v1/' + path, body, syncKey);
+  const webhook = payload => post('/telegram/webhook', payload, webhookKey);
+  const from = { id: 1010 };
+  const chat = { id: 1010, type: 'private' };
+  const message = (update_id, body) => webhook({ update_id,
+    message: { from, chat, date: Math.floor(Date.now() / 1000), message_id: update_id, ...body },
+  });
+  const callback = (update_id, data) => webhook({ update_id,
+    callback_query: { id: String(update_id), from, message: { chat }, data },
+  });
+  const configuration = { client_id: 'mock', owner: '3030',
+    rewards: [{ id: 'small', title: 'Короткий трек', limit: 10 }, { id: 'big', title: 'Длинный трек', limit: 20 }],
+  };
+
+  assert.deepEqual(await (await dispatch('/health')).json(), { ok: true, telegram: true, desktop: true });
+  assert.equal((await dispatch('/v1/connection')).status, 401);
+  assert.deepEqual(await (await dispatch('/v1/connection', { headers: syncKey })).json(), { ok: true });
+  assert.equal((await post('/v1/sync', configuration)).status, 401);
+  assert.equal((await post('/telegram/webhook', {})).status, 403);
+  assert.equal((await desktop('sync', configuration)).status, 200);
+  assert.equal((await message(1, { text: '/start' })).status, 200);
+  assert.match(messages.at(-1).text, /ABCDEFGH/);
+  await db.prepare('UPDATE viewer_sessions SET next_poll=0').run();
+  assert.equal((await callback(2, 'login')).status, 200);
+  assert.match(messages.at(-1).text, /Twitch подключён: viewer/);
+
+  // The viewer can submit the MP3 and lyrics while desktop sync is offline.
+  assert.equal((await desktop('sync', { ...configuration, rewards: null })).status, 200);
+  const submission = { document: { file_name: 'fixture.mp3', file_id: 'tg-file', file_size: mp3.length } };
+  assert.equal((await message(3, submission)).status, 200);
+  const issuedMessages = messages.length;
+  assert.equal((await message(3, submission)).status, 200);
+  assert.equal(messages.length, issuedMessages);
+  assert.equal((await message(4, { text: 'Текст песни' })).status, 200);
+  assert.match(messages.at(-1).text, /после проверки файла/);
+  const snapshot = await (await desktop('sync', configuration)).json();
+  assert.deepEqual(snapshot.viewers, [{ twitch: '2020', login: 'viewer' }]);
+  assert.equal(snapshot.drafts.length, 1);
+  const { id } = snapshot.drafts[0];
+  assert.equal((await dispatch('/v1/drafts/' + id + '/file')).status, 401);
+  const file = await dispatch('/v1/drafts/' + id + '/file', { headers: syncKey });
+  assert.equal(file.status, 200);
+  assert.equal(file.headers.get('location'), null);
+  assert.equal(file.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(Buffer.from(await file.arrayBuffer()), mp3);
+  assert.equal((await desktop('drafts/' + id + '/validate', { duration: 6.03 })).status, 200);
+  assert.equal((await message(5, { text: '/pending' })).status, 200);
+  const pendingText = messages.find(item => item.text.includes('Короткий трек')).text;
+  const code = pendingText.match(/TT-[A-F0-9]{8}/)[0];
+  const claim = { code, twitch: '2020', reward: 'small', redemption: 'reward-1' };
+  assert.equal((await desktop('claim', { ...claim, twitch: '3030' })).status, 422);
+  assert.equal((await desktop('claim', { ...claim, reward: 'big' })).status, 422);
+  const first = await (await desktop('claim', claim)).json();
+  assert.equal(first.order.lyrics, 'Текст песни');
+  assert.equal(first.order.id, id);
+  assert.deepEqual(await (await desktop('claim', claim)).json(), first);
+  assert.equal((await desktop('claim', { ...claim, redemption: 'reward-2' })).status, 422);
+  const finish = { redemption: 'reward-1', state: 'accepted' };
+  assert.equal((await desktop('drafts/' + id + '/finish', finish)).status, 200);
+  assert.equal((await desktop('drafts/' + id + '/finish', finish)).status, 200);
+  assert.deepEqual(await (await desktop('claim', claim)).json(), { accepted: true });
+  assert.equal((await dispatch('/v1/drafts/' + id + '/file', { headers: syncKey })).status, 404);
+  assert.deepEqual(await db.prepare('SELECT file_id, lyrics FROM mp3_drafts').first(), { file_id: '', lyrics: null });
+  assert.equal((await desktop('stats', { viewers: [{ twitch: '2020',
+    queue: { positions: [1], waiting: 1, playing: false, awaiting: false },
+    profile: { total: 1, rated: 1, average: 55 },
+  }] })).status, 200);
+  assert.equal((await message(6, { text: '/queue' })).status, 200);
+  assert.ok(messages.some(item => item.text.includes('1 из 1')));
+  assert.equal((await message(7, { text: '/profile' })).status, 200);
+  assert.ok(messages.some(item => item.text.includes('55.00/66')));
+});

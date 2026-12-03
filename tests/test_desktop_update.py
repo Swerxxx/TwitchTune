@@ -1,4 +1,6 @@
 import subprocess
+import os
+import builtins
 import sys
 import tempfile
 import unittest
@@ -13,7 +15,8 @@ from pathlib import Path
 from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from desktop_runtime import acquire_lock,update_source
-from desktop_launcher import ensure_dependencies
+from desktop_launcher import console_python, ensure_dependencies
+from instrumental_setup import load_instrumental
 
 
 class DesktopUpdateTests(unittest.TestCase):
@@ -114,7 +117,82 @@ class DesktopUpdateTests(unittest.TestCase):
         with patch('desktop_launcher.subprocess.run',return_value=subprocess.CompletedProcess([],1)) as run:
             for _ in range(2):
                 with self.assertRaises(RuntimeError):ensure_dependencies(self.target,self.data)
-            self.assertEqual(run.call_count,2)
+            self.assertEqual(run.call_count,4)
+        log = (self.data / 'launcher.log').read_text(encoding='utf-8')
+        self.assertIn('Код завершения pip: 1', log)
+        self.assertFalse(list((self.data / 'runtime').glob('*.sha256')))
+
+    def test_pythonw_uses_console_sibling_and_checks_packages_without_network_first(self):
+        interpreter = self.base / 'pythonw.exe'
+        interpreter.touch()
+        python = self.base / 'python.exe'
+        python.touch()
+        self.assertEqual(console_python(str(interpreter)), str(python))
+        results = [subprocess.CompletedProcess([], 1), subprocess.CompletedProcess([], 0)]
+        with patch('desktop_launcher.sys.executable', str(interpreter)), \
+                patch('desktop_launcher.subprocess.run', side_effect=results) as run:
+            ensure_dependencies(self.target, self.data)
+        first, second = [call.args[0] for call in run.call_args_list]
+        self.assertEqual(first[0], str(python))
+        self.assertIn('--no-index', first)
+        self.assertNotIn('--no-index', second)
+
+    def test_update_restarts_with_new_launcher(self):
+        self.archive_with({'TwitchTune/assets/requirements-instrumental.txt': 'optional'})
+        from desktop_launcher import main
+        with patch('desktop_launcher.ROOT', self.target), patch('desktop_launcher.DATA', self.data), \
+                patch('sys.argv', ['desktop_launcher.py', '--update', str(self.archive)]), \
+                patch('desktop_launcher.subprocess.run', return_value=subprocess.CompletedProcess([], 0)) as run, \
+                patch('desktop_launcher.ensure_dependencies') as deps:
+            self.assertEqual(main(), 0)
+        deps.assert_not_called()
+        self.assertEqual(run.call_args.args[0][1], str(self.target / 'desktop_launcher.py'))
+        self.assertEqual((self.target / 'assets' / 'requirements-instrumental.txt').read_text(), 'optional')
+        self.assertEqual((self.data / 'queue.sqlite3').read_bytes(), b'personal queue')
+
+    def test_missing_instrumental_packages_are_installed_on_request(self):
+        real_import = builtins.__import__
+        render = lambda: None
+        attempts = 0
+
+        def import_module(name, *args, **kwargs):
+            nonlocal attempts
+            if name != 'instrumental':
+                return real_import(name, *args, **kwargs)
+            attempts += 1
+            if attempts == 1:
+                raise ModuleNotFoundError(name='onnxruntime')
+            return SimpleNamespace(instrumental_file=render)
+
+        with patch('builtins.__import__', side_effect=import_module), \
+                patch('desktop_launcher.ensure_dependencies') as deps:
+            self.assertIs(load_instrumental(self.target, self.data, lambda: False), render)
+        self.assertEqual(deps.call_args.kwargs['requirements_name'], 'assets/requirements-instrumental.txt')
+
+    def test_portable_app_does_not_run_pip_if_bundled_audio_library_is_missing(self):
+        with patch.object(sys, '_twitchtune_portable', True, create=True), \
+                patch.dict(sys.modules, {'instrumental': None}), \
+                patch('desktop_launcher.ensure_dependencies') as deps:
+            with self.assertRaisesRegex(RuntimeError, 'Распакуй Windows-архив целиком'):
+                load_instrumental(self.target, self.data, lambda: False)
+        deps.assert_not_called()
+
+    def test_optional_packages_try_local_wheels_and_public_index_fallback(self):
+        assets = self.target / 'assets'
+        assets.mkdir()
+        (assets / 'requirements-instrumental.txt').write_text('example==1')
+        wheelhouse = self.data / 'runtime' / 'instrumental-wheels'
+        wheelhouse.mkdir(parents=True)
+        results = [subprocess.CompletedProcess([], code) for code in (1, 1, 0)]
+        with patch('desktop_launcher.subprocess.run', side_effect=results) as run:
+            ensure_dependencies(self.target, self.data, requirements_name='assets/requirements-instrumental.txt',
+                                optional_audio=True)
+        local, configured, fallback = run.call_args_list
+        self.assertIn(str(wheelhouse), local.args[0])
+        self.assertIn('--only-binary=:all:', configured.args[0])
+        self.assertIn('https://pypi.org/simple', fallback.args[0])
+        self.assertEqual(fallback.kwargs['env']['PIP_CONFIG_FILE'], os.devnull)
+        self.assertNotIn('PIP_INDEX_URL', fallback.kwargs['env'])
 
     def test_windows_lock_permission_error_is_reported_as_app_running(self):
         msvcrt=SimpleNamespace(LK_NBLCK=2,locking=unittest.mock.Mock(side_effect=PermissionError(errno.EACCES,'locked')))
@@ -131,7 +209,8 @@ class DesktopUpdateTests(unittest.TestCase):
         literal=tree.body[-1].value.args[0].args[0].args[0].value
         with zipfile.ZipFile(io.BytesIO(base64.b64decode(literal))) as zipped:
             self.assertIsNone(zipped.testzip())
-            for name in ('app.py','desktop_runtime.py','desktop_launcher.py','setup_shortcuts.ps1','requirements.txt'):
+            for name in ('app.py', 'desktop_runtime.py', 'desktop_launcher.py', 'setup_shortcuts.ps1',
+                         'requirements.txt', 'instrumental_setup.py', 'assets/requirements-instrumental.txt'):
                 self.assertIn('TwitchTune/'+name,zipped.namelist())
             self.assertFalse(any(n.endswith(('.sqlite3','.json')) for n in zipped.namelist()))
         self.assertLess(output.stat().st_size,600000)

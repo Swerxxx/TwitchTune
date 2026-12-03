@@ -1,7 +1,7 @@
 param([string]$Python='py')
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
-& $Python -m pip install -r requirements.txt 'pyinstaller>=6,<7'
+& $Python -m pip install -r requirements.txt -r assets/requirements-instrumental.txt 'pyinstaller>=6,<7'
 if ($LASTEXITCODE -ne 0) { throw 'Dependency installation failed.' }
 & $Python -m pip install --upgrade "yt-dlp[default]>=2026.3.17"
 if ($LASTEXITCODE -ne 0) { throw 'yt-dlp update failed.' }
@@ -12,6 +12,9 @@ if ($LASTEXITCODE -ne 0) { throw 'yt-dlp update failed.' }
   --add-data "apply_binary_update.ps1;." `
   --collect-all PySide6 `
   --collect-all yt_dlp `
+  --collect-data imageio_ffmpeg `
+  --copy-metadata imageio-ffmpeg `
+  --collect-binaries onnxruntime `
   --collect-submodules yt_dlp_plugins `
   --copy-metadata yt-dlp-yandex-music `
   --collect-submodules keyring.backends `

@@ -1,11 +1,13 @@
 """Explicit, domain-scoped VK browser sessions. No password collection or exports."""
 import re
 import sqlite3
-from copy import copy
 from pathlib import Path
 from http.cookiejar import Cookie
 from yt_dlp.cookies import extract_cookies_from_browser,YoutubeDLCookieJar,YDLLogger
-from browser_session import firefox_profile,session_read_error
+from music_sessions import clear_snapshot, scoped_session
+from browser_session import SESSION_BROWSERS, browser_cookie_source, firefox_profile, session_read_error
+
+VK_SESSION_COOKIES = {'remixsid', 'remixsid6', 'remixsid5'}
 
 
 class VKSessionError(ValueError):
@@ -33,11 +35,11 @@ def firefox_vk_cookies(profile):
     return jar
 
 
-def attach_vk_session(ydl,settings):
+def attach_vk_session(ydl,settings, *, refresh=False):
     mode=settings.get('vk_auth','')
     if not mode:return False
-    if mode not in ('firefox','chrome','edge','cookies'):raise VKSessionError('Выбери источник входа в настройках VK Музыки.')
-    try:
+    if mode not in (*SESSION_BROWSERS, 'cookies'):raise VKSessionError('Выбери источник входа в настройках VK Музыки.')
+    def read():
         if mode=='cookies':
             path=Path(settings.get('vk_cookie_file',''))
             if not path.is_file():raise VKSessionError('Выбери файл cookies.txt в настройках VK Музыки.')
@@ -46,13 +48,20 @@ def attach_vk_session(ydl,settings):
             profiles=settings.get('vk_profiles') or {}
             profile=profiles.get(mode,'') if isinstance(profiles,dict) else ''
             kwargs={'logger':YDLLogger(ydl)}
+            browser, profile = browser_cookie_source(mode, profile)
             if profile:kwargs['profile']=profile
-            try:jar=extract_cookies_from_browser(mode,**kwargs)
+            try:jar=extract_cookies_from_browser(browser,**kwargs)
             except Exception:
                 if mode!='firefox':raise
                 jar=firefox_vk_cookies(profile)
-        allowed=[copy(cookie) for cookie in jar if vk_domain(cookie.domain) and not cookie.is_expired()]
-        if not any(c.name in ('remixsid','remixsid6','remixsid5') and c.value for c in allowed):
+        return jar
+
+    def authenticated(cookies):
+        return any(c.name in VK_SESSION_COOKIES and c.value for c in cookies)
+
+    try:
+        allowed = scoped_session(settings, 'vk', read, vk_domain, authenticated, refresh=refresh)
+        if not allowed:
             raise VKSessionError('Сессия VK не найдена или истекла. Войди на vk.ru в выбранном профиле браузера и повтори проверку.')
         for cookie in allowed:ydl.cookiejar.set_cookie(cookie)
         return True
@@ -66,7 +75,7 @@ def vk_hosts(ydl):
     # Language/analytics cookies do not identify the authenticated domain.
     roots=[]
     for root in ('vk.ru','vk.com'):
-        if any(c.name in ('remixsid','remixsid6','remixsid5') and c.value and not c.is_expired()
+        if any(c.name in VK_SESSION_COOKIES and c.value and not c.is_expired()
                and (c.domain.lstrip('.')==root or c.domain.lstrip('.').endswith('.'+root)) for c in ydl.cookiejar):
             roots.append(root)
     return roots or ['vk.ru']
@@ -121,7 +130,7 @@ def check_vk_session(settings):
         def error(self,*_):pass
     try:
         with YoutubeDL({'quiet':True,'no_warnings':True,'socket_timeout':12,'logger':Silent()},auto_init=False) as ydl:
-            if not attach_vk_session(ydl,settings):raise VKSessionError('Выбери источник входа VK Музыки.')
+            if not attach_vk_session(ydl,settings,refresh=True):raise VKSessionError('Выбери источник входа VK Музыки.')
             from urllib.parse import urlparse
             login_wall=False
             for host in vk_hosts(ydl):
@@ -138,6 +147,7 @@ def check_vk_session(settings):
                         return 'Вход VK подтверждён. Теперь выдели заявку и нажми «Повторить».'
                     login_wall=login_wall or wall
             if login_wall:
+                clear_snapshot(settings, 'vk')
                 raise VKSessionError('VK показал страницу входа или проверки безопасности. Открой VK в этом профиле Firefox/Chrome и заверши вход. Если профилей несколько, укажи нужную папку вручную.')
             # An unrecognized app shell is inconclusive, not proof of logout.
             return 'Сессия VK прочитана, но подтвердить вход по странице не удалось. Выдели заявку и нажми «Повторить»: доступ проверится при запросе трека. Если не получится, укажи папку профиля с входом VK через «Папка профиля».'

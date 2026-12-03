@@ -31,8 +31,6 @@ QLineEdit:focus, QPlainTextEdit:focus, QComboBox:focus, QSpinBox:focus { border-
 QLineEdit { min-height: 19px; }
 QComboBox::drop-down { border: none; width: 22px; }
 QSpinBox { font: bold 15pt "Consolas"; color: #c6f52b; }
-QSpinBox#criterionScore { font: bold 10pt "Consolas"; padding: 2px 16px 2px 4px; }
-QSpinBox#criterionScore:disabled { color: #68715a; border-color: #303727; }
 QListWidget#queue { border: none; background: transparent; padding: 0; }
 QListWidget::item { padding: 10px 8px; border-bottom: 1px solid #222c19; }
 QListWidget::item:selected { background: #273617; color: #e0ff99; }
@@ -41,6 +39,17 @@ QTabBar::tab { background: #171e10; border: 1px solid #46552c; padding: 6px; }
 QSlider::groove:horizontal { height: 4px; background: #303a22; border-radius: 2px; }
 QSlider::sub-page:horizontal { background: #c6f52b; border-radius: 2px; }
 QSlider::handle:horizontal { width: 9px; margin: -4px 0; background: #dcff74; border: 1px solid #92aa3f; border-radius: 5px; }
+QPushButton#settingsNav { padding: 6px 7px; }
+QPushButton#settingsNav:checked { color: #e1ff8c; background: #273617; border-color: #c6f52b; }
+QScrollArea#settingsScroll, QWidget#settingsBody { border: none; background: transparent; }
+QPushButton#reviewMode { padding: 3px 7px; }
+QPushButton#reviewMode:checked { color: #e1ff8c; background: #273617; border-color: #c6f52b; }
+QSlider#criterionSlider::groove:horizontal { height: 4px; border: none; }
+QSlider#criterionSlider::handle:horizontal { width: 13px; }
+QSlider#criterionSlider::handle:horizontal:focus { border-width: 2px; border-color: #e4e9d5; }
+QSlider#criterionSlider::handle:horizontal:disabled { background: #454d36; border-color: #56623d; }
+QSlider#criterionSlider::sub-page:horizontal:disabled { background: #303a22; }
+QLabel#criterionValue { color: #d8ddcb; font: bold 10pt "Consolas"; }
 QScrollBar:vertical { background: #0d1208; width: 8px; margin: 0; }
 QScrollBar::handle:vertical { background: #647b34; min-height: 25px; border-radius: 4px; }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
@@ -102,7 +111,19 @@ def theme_color(value, key='green'):
     return '#' + ''.join(f'{round(channel*255):02x}' for channel in rgb)
 
 
-INTERFACE_STYLES = {'classic': 'Базовый', 'dark_goth': 'Dark Goth', 'biohazard': 'Biohazard PSP'}
+INTERFACE_STYLES = {
+    'classic': 'Базовый', 'dark_goth': 'Dark Goth', 'biohazard': 'Biohazard PSP',
+    'guilty_knight': 'Guilty Knight', 'portable_y2k': 'Portable Y2K',
+}
+
+
+STYLE_DESCRIPTIONS = {
+    'classic': 'Тёмный металлический корпус, подсветка приборов и утопленные дисплеи.',
+    'dark_goth': 'Гравированные рамки, потёртый металл и бордовая подсветка.',
+    'biohazard': 'Потёртый корпус портативной консоли с динамиками и лабораторной подсветкой.',
+    'guilty_knight': 'Компактные панели и пиксельные кольца на фоне.',
+    'portable_y2k': 'Серебристая рамка, графитовое стекло и глянцевые кнопки в духе портативных консолей 2000-х.',
+}
 
 
 def normalize_interface_style(key):
@@ -120,6 +141,12 @@ def stylesheet(key='green', interface_style='classic'):
     if interface_style == 'biohazard':
         surfaces = BIO_SURFACES.replace('__PANEL__', bio_image('panel', key)).replace('__BUTTON__', bio_image('button', key))
         return base + re.sub(r'#[0-9a-fA-F]{6}\b', lambda match: theme_color(match.group(), key), surfaces)
+    if interface_style == 'guilty_knight':
+        return base + re.sub(r'#[0-9a-fA-F]{6}\b', lambda match: theme_color(match.group(), key), KNIGHT_SURFACES)
+    if interface_style == 'portable_y2k':
+        accent = THEMES[normalize_theme(key)]['accent']
+        rgb = ', '.join(str(int(accent[i:i + 2], 16)) for i in (1, 3, 5))
+        return base + PORTABLE_SURFACES.replace('__ACCENT__', accent).replace('__RGB__', rgb)
     if interface_style != 'dark_goth':
         return base
     panel = (Path(__file__).resolve().parent / 'assets' / 'goth-panel.svg').as_posix()
@@ -129,6 +156,95 @@ def stylesheet(key='green', interface_style='classic'):
         '__GOTH_ACTIVE__', goth_button_image(active=True))
     return base + surfaces + buttons
 
+
+PORTABLE_SURFACES = """
+QMainWindow, QDialog { background: #14171e; }
+QWidget { color: #eef0f6; }
+QDialog QWidget { background-color: #191d25; }
+QLabel { background: transparent; }
+QFrame#metal, QFrame#workspaceNav, QGroupBox, QFrame#lyricsPaper {
+    background: qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #262b36,stop:.18 #1c2028,stop:1 #14171e);
+    border: 1px solid #525b6a; border-radius: 17px;
+}
+QFrame#portableScreen {
+    background: qlineargradient(x1:0,y1:0,x2:.35,y2:1,stop:0 rgba(15,18,25,244),
+        stop:.47 rgba(13,16,24,204),stop:1 rgba(13,16,24,132));
+    border: 2px solid #5b6370; border-top-color: #909aa7; border-radius: 19px;
+}
+QFrame#dock {
+    background: qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #48515e,stop:.10 #282e39,
+        stop:.48 #20242e,stop:.52 #15181f,stop:1 #242a34);
+    border: 1px solid #7d8897; border-radius: 26px;
+}
+QGroupBox { border-radius: 12px; }
+QGroupBox::title { color: __ACCENT__; background: #191d25; font: bold 9pt "Segoe UI"; }
+QLabel#brand { color: #edf1fa; font: bold 21pt "Segoe UI"; }
+QLabel#brandMark {
+    background: qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #f4f6fb,stop:.53 #b9c3cf,stop:.54 #9aa8b8,stop:1 #d6dde7);
+    color: #111722; border: 1px solid #f4f6fb; border-radius: 12px; font: bold 12pt "Segoe UI";
+}
+QLabel#coverBadge {
+    background: qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #454f60,stop:.47 #272f3a,stop:.52 #1a202b,stop:1 #283141);
+    border: 1px solid #7d8897; border-radius: 10px; color: __ACCENT__; font: bold 13pt "Segoe UI";
+}
+QLabel#micro { color: #afb9c9; }
+QLabel#muted { color: #bdc5d4; }
+QLabel#acid, QLabel#section, QLabel#counter, QLabel#criterionValue { color: __ACCENT__; }
+QPushButton, QPushButton#nav {
+    color: #e4e9f2; border: 1px solid #596476; border-top-color: #808d9e; border-radius: 12px;
+    background: qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #465061,stop:.48 #2c3542,stop:.51 #222934,stop:1 #29313e);
+}
+QPushButton#nav { padding: 4px 10px; font: bold 9pt "Segoe UI"; }
+QPushButton:hover, QPushButton#nav:hover, QPushButton:focus { border-color: __ACCENT__; color: #fff; }
+QPushButton:pressed { background: #151a22; }
+QPushButton#nav:checked, QPushButton#settingsNav:checked, QPushButton#reviewMode:checked, QPushButton:checked {
+    background: qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 rgba(__RGB__,46),stop:1 rgba(__RGB__,21));
+    border-color: __ACCENT__; color: __ACCENT__;
+}
+QPushButton#primary {
+    border-color: __ACCENT__; color: #11151e; background: qlineargradient(x1:0,y1:0,x2:0,y2:1,
+        stop:0 #f3f5fa,stop:.46 #d0d7e3,stop:.48 __ACCENT__,stop:1 __ACCENT__);
+}
+QPushButton:disabled, QPushButton#primary:disabled {
+    color: #a4afbf; background: #232832; border-color: #424a57;
+}
+QLineEdit, QComboBox, QSpinBox, QPlainTextEdit, QListWidget {
+    background: #11151d; border: 1px solid #4d586a; border-radius: 8px; color: #eef0f6;
+}
+QLineEdit:focus, QComboBox:focus, QSpinBox:focus { border-color: __ACCENT__; }
+QListWidget#queue { border: none; background: transparent; }
+QListWidget::item:selected { background: rgba(__RGB__,38); color: #f5f7fb; }
+QSlider::groove:horizontal { background: #10141c; border: 1px solid #455163; border-radius: 3px; }
+QSlider::sub-page:horizontal { background: __ACCENT__; border-radius: 3px; }
+QSlider::handle:horizontal { background: #d7dce5; border-color: #657185; border-radius: 5px; }
+QSlider#criterionSlider::sub-page:horizontal:disabled { background: #363e4b; }
+QScrollBar:vertical { background: #141922; }
+QScrollBar::handle:vertical { background: #646f80; }
+QToolTip { color: #eef0f6; background: #212630; border-color: #808d9e; }
+"""
+
+
+KNIGHT_SURFACES = """
+QMainWindow, QDialog { background: #10130d; }
+QFrame#metal, QFrame#dock, QGroupBox, QFrame#lyricsPaper {
+    background: #151a11; border: 1px solid #333c2a; border-radius: 9px;
+}
+QFrame#dock { border-top: 1px solid #66724c; }
+QFrame#workspaceNav { background: #13170f; border: 1px solid #333c2a; border-radius: 9px; }
+QLabel#brand { font: bold 20pt "Segoe UI"; color: #eef0e5; }
+QLabel#brandMark { font: bold 13pt "Segoe UI"; background: #c6f52b; color: #171d0c; border-radius: 6px; }
+QLabel#section, QLabel#acid { font: bold 10pt "Segoe UI"; color: #d7deb7; }
+QLabel#micro { color: #a9b29a; }
+QLabel#counter { font: bold 19pt "Consolas"; }
+QPushButton, QPushButton#nav { background: #20261a; border: 1px solid #38432d; border-radius: 6px; }
+QPushButton:hover, QPushButton#nav:hover { background: #2a331d; border-color: #839b4b; }
+QPushButton#nav { padding: 5px 9px; font: 9pt "Segoe UI"; }
+QPushButton#nav:checked { background: #303d20; border-color: #9cbe43; color: #dcff74; }
+QPushButton#primary, QPushButton#score:checked { background: #c6f52b; color: #171d0c; border-color: #c6f52b; }
+QPushButton#primary:disabled { background: #232d16; color: #869374; border-color: #38432d; }
+QLineEdit, QComboBox, QPlainTextEdit, QSpinBox { background: #10130d; border-color: #39432f; }
+QListWidget::item:selected { background: #2b3820; }
+"""
 
 GOTH_SURFACES = """
 QMainWindow, QDialog { background: #100c13; }
@@ -165,7 +281,7 @@ QLabel#coverBadge {
     color: #e1b3a7;
     font: bold 16pt "Georgia";
 }
-QLineEdit, QPlainTextEdit, QComboBox, QSpinBox, QSpinBox#criterionScore, QSpinBox#durationDigits {
+QLineEdit, QPlainTextEdit, QComboBox, QSpinBox, QSpinBox#durationDigits {
     background: #100c13;
     border-radius: 2px;
     border-color: #5c444f;
@@ -173,7 +289,7 @@ QLineEdit, QPlainTextEdit, QComboBox, QSpinBox, QSpinBox#criterionScore, QSpinBo
     selection-color: #fff0e5;
 }
 QLineEdit:focus, QPlainTextEdit:focus, QComboBox:focus, QSpinBox:focus,
-QSpinBox#criterionScore:focus, QSpinBox#durationDigits:focus { border-color: #ce9091; }
+QSpinBox#durationDigits:focus { border-color: #ce9091; }
 QComboBox::down-arrow { image: url("__GOTH_ARROW__"); width: 10px; height: 6px; }
 QComboBox QAbstractItemView { background: #1c151f; selection-background-color: #683643; }
 QListWidget::item:selected { background: #482530; color: #f7ded2; }
@@ -262,11 +378,6 @@ QSpinBox#durationDigits::down-button { subcontrol-origin: border; subcontrol-pos
 QSpinBox#durationDigits::up-button:hover, QSpinBox#durationDigits::down-button:hover { background: #273617; }
 QSpinBox#durationDigits::up-arrow { image: url("__REWARD_UP__"); width: 8px; height: 5px; }
 QSpinBox#durationDigits::down-arrow { image: url("__REWARD_DOWN__"); width: 8px; height: 5px; }
-QSpinBox#criterionScore::up-button { subcontrol-origin: border; subcontrol-position: top right; width: 17px; height: 13px; border: none; }
-QSpinBox#criterionScore::down-button { subcontrol-origin: border; subcontrol-position: bottom right; width: 17px; height: 13px; border: none; }
-QSpinBox#criterionScore::up-button:hover, QSpinBox#criterionScore::down-button:hover { background: #273617; }
-QSpinBox#criterionScore::up-arrow { image: url("__REWARD_UP__"); width: 8px; height: 5px; }
-QSpinBox#criterionScore::down-arrow { image: url("__REWARD_DOWN__"); width: 8px; height: 5px; }
 '''.replace('__REWARD_UP__', (Path(__file__).resolve().parent / 'assets' / 'step-up.svg').as_posix()).replace('__REWARD_DOWN__', (Path(__file__).resolve().parent / 'assets' / 'step-down.svg').as_posix())
 
 

@@ -23,6 +23,11 @@ UNITS={'TwitchTune.exe','_internal','release-info.json','run_debug.bat'}
 class UpdateError(RuntimeError):pass
 
 
+def packaged_windows():
+    return sys.platform == 'win32' and (getattr(sys, 'frozen', False)
+                                       or getattr(sys, '_twitchtune_portable', False))
+
+
 def version_tuple(value):
     if not isinstance(value,str) or not re.fullmatch(r'(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)',value):
         raise UpdateError('Неверный номер версии обновления.')
@@ -137,7 +142,7 @@ def stage_package(archive,target,version,cancelled=lambda:False):
 
 
 def launch_installer(stage,target,data,version,job):
-    if sys.platform!='win32' or not getattr(sys,'frozen',False):raise UpdateError('Этот обновлятор устанавливает готовую Windows EXE-сборку.')
+    if not packaged_windows():raise UpdateError('Этот обновлятор устанавливает готовую Windows EXE-сборку.')
     target=Path(target).resolve();stage=Path(stage).resolve();data=Path(data).resolve();job=Path(job).resolve()
     if stage.parent!=target.parent or not stage.name.startswith('.TwitchTune-update-') or not (target/'TwitchTune.exe').is_file():
         raise UpdateError('Не удалось определить папку установленной программы.')

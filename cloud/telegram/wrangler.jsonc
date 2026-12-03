@@ -1,0 +1,28 @@
+{
+  "name": "twitchtune-bot",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-11-30",
+  "triggers": { "crons": ["17 * * * *"] },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "twitchtune",
+      "database_id": "b0dac4e4-ac31-492b-9dca-f89522cfbd44"
+    }
+  ],
+  "env": {
+    "test": {
+      "name": "twitchtune-bot-test",
+      "workers_dev": true,
+      "preview_urls": false,
+      "triggers": { "crons": ["17 * * * *"] },
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "twitchtune-test",
+          "database_id": "8de246a2-095a-432b-88fc-f89ba5d51f21"
+        }
+      ]
+    }
+  }
+}

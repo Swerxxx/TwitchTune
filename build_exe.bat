@@ -2,7 +2,7 @@
 setlocal
 cd /d "%~dp0"
 echo Installing dependencies...
-py -m pip install -r requirements.txt "pyinstaller>=6,<7"
+py -m pip install -r requirements.txt -r assets/requirements-instrumental.txt "pyinstaller>=6,<7"
 if errorlevel 1 goto :error
 py -m pip install --upgrade "yt-dlp[default]>=2026.3.17"
 if errorlevel 1 goto :error
@@ -15,6 +15,9 @@ py -m PyInstaller --noconfirm --clean --windowed --onedir --name TwitchTune ^
   --add-data "apply_binary_update.ps1;." ^
   --collect-all PySide6 ^
   --collect-all yt_dlp ^
+  --collect-data imageio_ffmpeg ^
+  --copy-metadata imageio-ffmpeg ^
+  --collect-binaries onnxruntime ^
   --collect-submodules yt_dlp_plugins ^
   --copy-metadata yt-dlp-yandex-music ^
   --collect-submodules keyring.backends ^

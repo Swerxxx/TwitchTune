@@ -2,6 +2,8 @@
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QGroupBox,QVBoxLayout,QHBoxLayout,QLabel,QComboBox,QLineEdit,QPushButton,QWidget,QFileDialog
 from core import save_config
+from music_sessions import clear_snapshot
+from browser_session import SESSION_BROWSERS
 from vk_session import check_vk_session
 
 
@@ -14,7 +16,7 @@ class VKSettings(QGroupBox):
         hint=QLabel('Войди на vk.ru в браузере, в котором воспроизводится нужная песня. Здесь подключается этот вход; пароль в TwitchTune вводить не нужно.')
         hint.setWordWrap(True);layout.addWidget(hint)
         self.source=QComboBox()
-        for caption,value in [('Без подключения',''),('Firefox','firefox'),('Chrome','chrome'),('Edge','edge'),('Файл cookies.txt','cookies')]:self.source.addItem(caption,value)
+        for caption,value in [('Без подключения', ''), *((title, key) for key, title in SESSION_BROWSERS.items()), ('Файл cookies.txt', 'cookies')]:self.source.addItem(caption,value)
         self.source.setCurrentIndex(max(0,self.source.findData(owner.cfg.get('vk_auth',''))))
         layout.addWidget(self.source)
         self.profile_row=QWidget();profile=QHBoxLayout(self.profile_row);profile.setContentsMargins(0,0,0,0)
@@ -33,7 +35,7 @@ class VKSettings(QGroupBox):
         self.check=self.add_button(buttons,'Проверить вход',self.check_session)
         self.add_button(buttons,'Отключить',self.disconnect)
         buttons.addStretch();layout.addLayout(buttons)
-        self.info=QLabel('Подключается только сессия VK. Доступ к каждой песне проверяется при загрузке.')
+        self.info=QLabel('Windows сохраняет зашифрованную копию сессии VK в профиле TwitchTune. Доступ к песне проверяется при загрузке.')
         self.info.setObjectName('muted');self.info.setWordWrap(True);self.info.setTextFormat(Qt.PlainText)
         self.info.setTextInteractionFlags(Qt.TextSelectableByMouse);layout.addWidget(self.info)
         self.source.currentIndexChanged.connect(self.source_changed)
@@ -41,11 +43,12 @@ class VKSettings(QGroupBox):
     def add_button(self,layout,caption,action):
         button=QPushButton(caption);button.clicked.connect(action);layout.addWidget(button);return button
     def persist(self):
-        save_config(self.app_folder,self.owner.cfg)
         self.generation+=1
+        clear_snapshot(self.owner.vk_service_settings(), 'vk')
+        save_config(self.app_folder,self.owner.cfg)
     def refresh_fields(self):
         mode=self.source.currentData()
-        self.profile_row.setVisible(mode in ('firefox','chrome','edge'))
+        self.profile_row.setVisible(mode in SESSION_BROWSERS)
         self.cookie_row.setVisible(mode=='cookies')
         profiles=self.owner.cfg.get('vk_profiles') or {}
         self.profile.setText(profiles.get(mode,'') if isinstance(profiles,dict) else '')
@@ -75,9 +78,7 @@ class VKSettings(QGroupBox):
     def check_session(self):
         if not self.source.currentData():return
         generation=self.generation
-        settings=dict(self.owner.cfg)
-        profiles=settings.get('vk_profiles')
-        settings['vk_profiles']=dict(profiles) if isinstance(profiles,dict) else {}
+        settings=self.owner.vk_service_settings()
         self.check.setEnabled(False);self.info.setText('Проверяю вход VK…')
         def finish(message):
             if self.owner.closing or generation!=self.generation:return

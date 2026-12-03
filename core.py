@@ -2,7 +2,7 @@
 import json
 from limits import MAX_TRACK_SECONDS
 import hashlib
-from ratings import calculate, CRITERIA
+from ratings import CRITERION_MAX, calculate, review_criteria
 import re
 import sqlite3
 import threading
@@ -16,7 +16,7 @@ DOMAINS = {
     'SoundCloud': ('soundcloud.com', 'on.soundcloud.com', 'm.soundcloud.com', 'api-v2.soundcloud.com'),
     'Яндекс Музыка': ('music.yandex.ru', 'music.yandex.com', 'music.yandex.kz', 'music.yandex.by', 'music.yandex.uz'),
     'Spotify': ('open.spotify.com',),
-    'VK': ('vk.com', 'vk.ru', 'vkvideo.ru', 'm.vk.com', 'm.vk.ru'),
+    'VK': ('vk.com', 'vk.ru', 'vkvideo.ru', 'm.vk.com', 'm.vk.ru', 'music.vk.com', 'music.vk.ru'),
 }
 
 def telegram_delivery_note(text):
@@ -222,8 +222,9 @@ class QueueStore:
                             (str(reward_id or ''), reward_priority, ident))
             if local and source == 'Telegram':
                 self.db.execute('UPDATE queue SET submitted_lyrics=? WHERE id=?', (local['lyrics'], ident))
-                self.db.execute(
-                    "UPDATE tg_mp3_orders SET state='accepted', lyrics=NULL WHERE id=?", (ident,))
+                if not local.get('cloud'):
+                    self.db.execute(
+                        "UPDATE tg_mp3_orders SET state='accepted', lyrics=NULL WHERE id=?", (ident,))
             if priority:
                 self.db.execute('UPDATE viewers SET vip_used=vip_used+1 WHERE viewer_key=?',(key,))
                 self.db.execute('UPDATE queue SET vip_priority=1 WHERE id=?',(ident,))
@@ -303,17 +304,20 @@ class QueueStore:
             r = self.db.execute('SELECT * FROM queue WHERE id=?', (ident,)).fetchone()
             return dict(r) if r else None
 
-    def queue_positions(self, nickname):
+    def queue_positions(self, nickname, *, twitch_id=None):
         nickname = nickname.casefold()
         positions, waiting, playing, awaiting_rating = [], 0, False, False
         with self.lock:
-            rows = self.db.execute("""SELECT q.viewer, q.status, v.nickname, v.twitch_login
+            rows = self.db.execute("""SELECT q.viewer, q.viewer_key, q.status, v.nickname, v.twitch_login
                 FROM queue q LEFT JOIN viewers v USING (viewer_key)
                 WHERE q.in_queue=1 AND q.status NOT IN ('Прослушано','Пропущено')
                 ORDER BY q.position""")
             for row in rows:
-                match = any((name or '').strip().removeprefix('@').casefold() == nickname
-                            for name in (row['viewer'], row['nickname'], row['twitch_login']))
+                if twitch_id is None:
+                    match = any((name or '').strip().removeprefix('@').casefold() == nickname
+                                for name in (row['viewer'], row['nickname'], row['twitch_login']))
+                else:
+                    match = row['viewer_key'] == 'twitch:' + twitch_id
                 if row['status'] == 'Играет':
                     playing |= match
                 elif row['status'] == 'Ждёт оценки':
@@ -345,7 +349,7 @@ class QueueStore:
         for record in records[:10]:
             text=plain_text(record)
             if not text:continue
-            item={k:record[k] for k in ('id','artistName','trackName','albumName','duration','source','sourceUrl') if k in record}
+            item={k:record[k] for k in ('id','artistName','trackName','albumName','duration','source','sourceUrl','searchProvider') if k in record}
             item.update(plainLyrics=text[:100000],instrumental=False);saved.append(item)
         if not saved:return
         with self.lock:
@@ -461,15 +465,22 @@ class QueueStore:
             self._archive_rated(ident)
             self.db.commit()
 
-    def rate_criteria(self, ident, scores, text_enabled=True, comment=''):
-        total = calculate(scores, text_enabled)
+    def rate_criteria(self, ident, scores, text_enabled=True, comment='', *, maximum=CRITERION_MAX, mode='track'):
+        if mode == 'beat':
+            if maximum != CRITERION_MAX:
+                raise ValueError('Бит оценивается по шкале от 1 до 6.')
+            text_enabled = False
+        total = calculate(scores, text_enabled, maximum=maximum, mode=mode)
         if len(comment) > 2000:
             raise ValueError('Комментарий: максимум 2000 символов.')
         # Store only known criteria; an excluded text score is optional.
-        clean = {key: scores.get(key) for key, _ in CRITERIA}
-        if not text_enabled and (type(clean['text']) is not int or not 1 <= clean['text'] <= 6):
+        clean = {key: scores.get(key) for key, _ in review_criteria(mode)}
+        if mode == 'track' and not text_enabled and (type(clean['text']) is not int or not 1 <= clean['text'] <= maximum):
             clean['text'] = None
-        payload = json.dumps({'version': 1, 'text_enabled': text_enabled, 'scores': clean})
+        version = 1 if maximum == CRITERION_MAX else 2
+        if mode == 'beat':
+            version = 3
+        payload = json.dumps({'version': version, 'text_enabled': text_enabled, 'scores': clean})
         with self.lock:
             row=self.get(ident)
             if not row:

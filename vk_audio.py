@@ -8,7 +8,7 @@ from email.utils import parsedate_to_datetime
 from vk_records import AudioPage, structured_records
 from vk_web_api import web_audio_record, VKWebError
 from vk_stream import verified_audio_formats, VKStreamError
-from urllib.parse import urlparse, urlencode
+from urllib.parse import urlparse, urlencode, parse_qs, urlunparse
 from vk_session import attach_vk_session, vk_host, session_user_id, VKSessionError
 from yt_dlp.extractor.vk import VKWallPostIE
 from yt_dlp.extractor.common import InfoExtractor
@@ -19,11 +19,36 @@ class VKAudioError(ValueError):
     pass
 
 
-def vk_audio_id(url):
-    parsed=urlparse(url)
-    if parsed.hostname not in ('vk.ru','vk.com','www.vk.ru','www.vk.com','m.vk.ru','m.vk.com'):
+VK_AUDIO_PATH = re.compile(r'/audio(-?\d+_\d+)(?:_[A-Za-z0-9]{1,256})?/?')
+VK_AUDIO_HOSTS = {'vk.ru', 'vk.com', 'www.vk.ru', 'www.vk.com', 'm.vk.ru', 'm.vk.com',
+                  'music.vk.com', 'music.vk.ru'}
+
+
+def vk_audio_url(url):
+    """Resolve a shared VK audio permalink while preserving its access key."""
+    try:
+        parsed = urlparse(url)
+        if (parsed.hostname not in VK_AUDIO_HOSTS or parsed.scheme not in ('http', 'https')
+                or parsed.username or parsed.password or parsed.port not in (None, 80, 443)):
+            return ''
+    except ValueError:
         return ''
-    match=re.fullmatch(r'/audio(-?\d+_\d+)(?:_[A-Za-z0-9]{1,256})?/?',parsed.path)
+    path = parsed.path
+    if not VK_AUDIO_PATH.fullmatch(path):
+        options = parse_qs(parsed.query)
+        paths = ['/' + value.lstrip('/') for value in options.get('z', [])]
+        paths.extend('/audio' + value.removeprefix('audio') for value in options.get('audio', []))
+        matches = {candidate.rstrip('/') for candidate in paths if VK_AUDIO_PATH.fullmatch(candidate)}
+        if len(matches) != 1:
+            return ''
+        path = matches.pop()
+    host = 'vk.ru' if parsed.hostname.startswith('music.') else parsed.hostname
+    return urlunparse(('https', host, path.rstrip('/'), '', '', ''))
+
+
+def vk_audio_id(url):
+    canonical = vk_audio_url(url)
+    match = VK_AUDIO_PATH.fullmatch(urlparse(canonical).path)
     return match[1] if match else ''
 
 
@@ -112,11 +137,11 @@ class TwitchTuneVKAudioIE(InfoExtractor):
         if self.cancelled():raise VKAudioError('Загрузка отменена.')
         audio_path=urlparse(url).path.rstrip('/')
         page_url=('https://m.'+vk_host(self._downloader)+audio_path) if self.authenticated else url
-        webpage=self._download_webpage(page_url,ident)
+        webpage=self._download_webpage(page_url,ident,fatal=not self.authenticated) or ''
         if self.cancelled():raise VKAudioError('Загрузка отменена.')
         record=audio_record(webpage,ident)
         if not record and self.authenticated and not self.cancelled():
-            webpage=self._download_webpage('https://'+vk_host(self._downloader)+audio_path,ident)
+            webpage=self._download_webpage('https://'+vk_host(self._downloader)+audio_path,ident,fatal=False) or ''
             record=audio_record(webpage,ident)
         from_web_api=False
         if not record and self.authenticated and not self.cancelled():
@@ -167,7 +192,8 @@ class TwitchTuneVKAudioIE(InfoExtractor):
 
 
 def extract_vk_audio(ydl,url,*,download=True,cancelled=lambda:False,metadata_notice=lambda _:None,settings=None):
-    if not vk_audio_id(url):raise VKAudioError('Нужна ссылка VK на одну аудиозапись.')
+    url = vk_audio_url(url)
+    if not url:raise VKAudioError('Нужна ссылка VK на одну аудиозапись.')
     extractor=TwitchTuneVKAudioIE(ydl,cancelled,metadata_notice)
     ydl.add_info_extractor(extractor)
     try:

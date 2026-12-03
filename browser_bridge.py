@@ -239,8 +239,9 @@ def register_native_host(profile, browser):
             shutil.copy2(host,installed)
         host=installed
     else:
+        python = source / 'runtime' / 'python.exe' if getattr(sys, '_twitchtune_portable', False) else sys.executable
         host=folder/'TwitchTuneBridge.cmd'
-        host.write_text('@echo off\r\n"'+sys.executable+'" "'+str(source/'browser_native_host.py')+'" %*\r\n',encoding='utf-8')
+        host.write_text('@echo off\r\n"'+str(python)+'" "'+str(source/'browser_native_host.py')+'" %*\r\n',encoding='utf-8')
     manifest=dict(name=HOST_NAME,description='TwitchTune local reward queue bridge',path=str(host),type='stdio')
     if browser=='firefox':manifest['allowed_extensions']=[FIREFOX_ID]
     else:manifest['allowed_origins']=['chrome-extension://'+CHROMIUM_ID+'/']

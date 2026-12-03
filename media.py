@@ -2,6 +2,7 @@ import queue
 import re
 import threading
 from pathlib import Path
+from shutil import which
 from urllib.parse import quote_plus
 from core import request_priority
 from yt_dlp import YoutubeDL
@@ -13,7 +14,7 @@ from covers import download_cover, image_url
 from source_metadata import yandex_metadata
 from soundcloud_text import description_lyrics, description_text, lyrics_record, soundcloud_artist
 from soundcloud_download import extract_soundcloud
-from vk_audio import extract_vk_audio, vk_audio_id
+from vk_audio import extract_vk_audio, vk_audio_url
 
 from limits import MAX_TRACK_SECONDS,MAX_TRACK_BYTES
 
@@ -344,10 +345,19 @@ class Downloader:
                 if isinstance(info.get('filepath'), str):
                     completed_files.append(info['filepath'])
 
-        direct_vk_audio = row['source']=='VK' and not row['replacement'] and bool(vk_audio_id(url))
+        vk_permalink = vk_audio_url(url) if row['source'] == 'VK' and not row['replacement'] else ''
+        direct_vk_audio = bool(vk_permalink)
+        if direct_vk_audio:
+            url = vk_permalink
         vk_settings = dict(getattr(self, 'settings', lambda: {})()) if direct_vk_audio else {}
         direct_soundcloud = row['source']=='SoundCloud' and not row['replacement']
         opts = options(soundcloud=direct_soundcloud)
+        if direct_vk_audio and not which('ffmpeg'):
+            try:
+                from imageio_ffmpeg import get_ffmpeg_exe
+                opts['ffmpeg_location'] = get_ffmpeg_exe()
+            except (ImportError, OSError, RuntimeError):
+                pass
         def checked_filter(info, *, incomplete=False):
             reason = metadata_filter(info, incomplete=incomplete, max_seconds=duration_limit)
             if reason:

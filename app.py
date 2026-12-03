@@ -1,14 +1,17 @@
 import sys
 import os
+import sqlite3
 from limits import MAX_TRACK_SECONDS
-from ratings import CRITERIA, calculate, details, rating_out_of_66, score_label, summary as rating_summary
+from ratings import (CRITERIA, BEAT_CRITERIA, CRITERION_MAX, calculate, details, rating_out_of_66, review_mode,
+                     score_label, scores_for_save, slider_scores, summary as rating_summary)
 import traceback
+from threading import Event
 import keyring
 from pathlib import Path
 from PySide6.QtGui import QIcon, QPixmap, QDesktopServices
 from PySide6.QtCore import QObject, QUrl, Signal, Slot, QThread, QTimer, Qt, QSettings
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
-    QLabel, QPushButton, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QComboBox,
+    QLabel, QPushButton, QButtonGroup, QStackedWidget, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QComboBox,
     QDialog, QDialogButtonBox, QPlainTextEdit, QGroupBox, QInputDialog, QSlider,
     QSpinBox, QTabWidget, QSplitter, QCheckBox, QFormLayout, QFrame, QGridLayout, QSizePolicy, QScrollArea, QFileDialog, QSystemTrayIcon, QMenu)
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer, QAudioBufferOutput
@@ -19,7 +22,7 @@ from album_window import AlbumsPanel
 from album_covers import load_album_cover
 from donation_settings import DonationSettings
 from binary_update_settings import BinaryUpdateSettings
-from binary_updates import UpdateError, version_tuple
+from binary_updates import UpdateError, packaged_windows, version_tuple
 from release_notes import notes_text
 from release_version import VERSION
 from minigames import ANIME_TITLE, IQ_TITLE, QuizDialog
@@ -28,13 +31,16 @@ from media import Downloader, search, load_saved_cover
 from twitch import TwitchClient, MANAGE_SCOPE
 from twitch_completion import TwitchCompletions
 from browser_bridge import BrowserBridge, register_native_host
-from theme import INTERFACE_STYLES, THEMES, normalize_interface_style, normalize_theme, stylesheet
-from visuals import HardwareSpeaker, Chassis, DeckDisplay, ElideLabel, TransportButton, QueueDelegate, ThemeCard
+from theme import INTERFACE_STYLES, STYLE_DESCRIPTIONS, THEMES, normalize_interface_style, normalize_theme, stylesheet
+from visuals import HardwareSpeaker, Chassis, DeckDisplay, ElideLabel, TransportButton, QueueDelegate, ThemeCard, RatingSlider
 from telegram_support import TelegramClient, TelegramError, TelegramInbox, normalize_telegram_proxy
 from telegram_orders import TelegramOrders
+from telegram_cloud import CloudTelegram, SYNC_SERVICE, cloud_origin
 from lyrics import LyricsClient, song_query
 from lyrics_window import LyricsDialog, SoundCloudDescriptionDialog
 from lyrics_resolver import LyricsResolver
+from lyrics_cloud_settings import LyricsCloudSettings
+from mvsep_settings import MVSEPSettings, get_key as get_mvsep_key
 from source_metadata import yandex_metadata, replacement_query
 from spotify_support import spotify_search_metadata
 from track_files import remove_track_files, track_folder
@@ -219,9 +225,13 @@ class Main(QMainWindow):
         self.interface_style = normalize_interface_style(self.cfg.get('interface_style', self.cfg.get('button_style')))
         self.client = None
         self.current = None
+        self.mix_original = ''
+        self.mix_active = False
+        self.mix_job = None
+        self.mix_transition = None
         self.review_id = None
         self.lyrics_client = LyricsClient()
-        self.lyrics_resolver = LyricsResolver(self.lyrics_client, settings=lambda: dict(self.cfg),store=self.store)
+        self.lyrics_resolver = LyricsResolver(self.lyrics_client, settings=self.vk_service_settings,store=self.store)
         self.lyrics_generation = 0
         self.lyrics_candidates = None
         self.lyrics_window = None
@@ -261,7 +271,7 @@ class Main(QMainWindow):
         self.player.setAudioOutput(self.audio)
         self.audio.setVolume(max(0, min(100, self.cfg.get('volume', 80))) / 100)
         self.player.mediaStatusChanged.connect(self.media_status)
-        self.player.errorOccurred.connect(lambda *_: self.log.appendPlainText('Плеер: ' + self.player.errorString()))
+        self.player.errorOccurred.connect(self.player_error)
         self.build()
         if not smoke_test and not existing_profile:
             self.mark_release_notes_seen()
@@ -272,7 +282,7 @@ class Main(QMainWindow):
         self.player.sourceChanged.connect(self.audio_waves.reset)
         self.player.positionChanged.connect(self.check_visualizer_seek)
         self.apply_theme(self.theme_key, persist=False)
-        self.down = Downloader(self.store, APP / 'tracks', self.incoming.emit, settings=lambda: dict(self.cfg))
+        self.down = Downloader(self.store, APP / 'tracks', self.incoming.emit, settings=self.vk_service_settings)
         self.refresh()
         for row in self.store.rows('all'):
             if row['status'] == 'Ожидает загрузки' and row['source'] != 'Telegram':
@@ -281,6 +291,13 @@ class Main(QMainWindow):
         self.telegram_if_ready()
         self.start_private_bot_if_ready()
         self.donation_settings.autostart()
+
+    def vk_service_settings(self):
+        generation = self.vk_settings.generation
+        profiles = self.cfg.get('vk_profiles')
+        return dict(self.cfg, vk_profiles=dict(profiles) if isinstance(profiles, dict) else {},
+                    _local_auth_directory=str(APP / 'runtime' / 'sessions'),
+                    _vk_session_current=lambda: generation == self.vk_settings.generation)
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -339,14 +356,14 @@ class Main(QMainWindow):
         root = Chassis()
         root.setObjectName('shell')
         self.setCentralWidget(root)
-        main = QVBoxLayout(root)
+        main = self.main_layout = QVBoxLayout(root)
         main.setContentsMargins(22, 15, 22, 16)
         main.setSpacing(12)
 
         header = QHBoxLayout()
         self.bio_speaker_left = HardwareSpeaker()
         header.addWidget(self.bio_speaker_left)
-        mark = self.label('TT', 'brandMark')
+        mark = self.brand_mark = self.label('TT', 'brandMark')
         mark.setAlignment(Qt.AlignCenter)
         mark.setFixedSize(48, 48)
         header.addWidget(mark)
@@ -357,7 +374,8 @@ class Main(QMainWindow):
         wordmark.addWidget(self.wordmark_subtitle)
         header.addLayout(wordmark)
         header.addStretch()
-        header.addWidget(self.label('VOL. 01    /    DIGITAL AUDIO', 'micro'))
+        self.header_tag = self.label('VOL. 01    /    DIGITAL AUDIO', 'micro')
+        header.addWidget(self.header_tag)
         header.addSpacing(20)
         self.status = ElideLabel('Twitch не подключён')
         self.status.setObjectName('muted')
@@ -368,7 +386,7 @@ class Main(QMainWindow):
         header.addWidget(self.bio_speaker_right)
         main.addLayout(header)
 
-        request = self.panel()
+        request = self.request_panel = self.panel()
         form = QHBoxLayout(request)
         form.setContentsMargins(14, 10, 14, 10)
         form.setSpacing(10)
@@ -389,18 +407,20 @@ class Main(QMainWindow):
 
         workspace = QHBoxLayout()
         workspace.setSpacing(12)
-        rail = self.panel()
+        rail = self.navigation_rail = self.panel()
         rail.setFixedWidth(164)
         rail_lay = QVBoxLayout(rail)
         rail_lay.setContentsMargins(12, 16, 12, 14)
         rail_lay.setSpacing(7)
-        rail_lay.addWidget(self.label('LIBRARY.EXE', 'micro'))
+        self.navigation_label = self.label('LIBRARY.EXE', 'micro')
+        rail_lay.addWidget(self.navigation_label)
         rail_lay.addSpacing(6)
         self.nav_buttons = []
         for i, text in enumerate(('01  Очередь', '02  Зрители', '03  История', '04  Настройки', '05  Альбомы')):
             button = self.button(text, lambda checked=False, n=i: self.tabs.setCurrentIndex(n), rail_lay)
             button.setObjectName('nav')
             button.setCheckable(True)
+            button.setProperty('fullCaption', text)
             button.setFixedHeight(42)
             self.nav_buttons.append(button)
         self.nav_buttons[0].setChecked(True)
@@ -418,15 +438,16 @@ class Main(QMainWindow):
         rail_lay.addWidget(self.source_legend)
         self.source_legend.hide()
         rail_lay.addSpacing(15)
-        log_button = self.button('Журнал событий', lambda: self.log.setVisible(not self.log.isVisible()), rail_lay)
+        log_button = self.log_button = self.button('Журнал событий', lambda: self.log.setVisible(not self.log.isVisible()), rail_lay)
         log_button.setObjectName('nav')
+        log_button.setAccessibleName('Журнал событий')
         log_button.setProperty('compact', True)
         log_button.setFixedHeight(42)
         self.rail_footer = self.label('TT—01 / LOCAL\nSTREAM AUDIO SYSTEM', 'micro')
         rail_lay.addWidget(self.rail_footer)
         workspace.addWidget(rail)
 
-        content = self.panel()
+        content = self.workspace_screen = self.panel()
         center = QVBoxLayout(content)
         center.setContentsMargins(14, 16, 14, 10)
         center.setSpacing(10)
@@ -437,7 +458,9 @@ class Main(QMainWindow):
         self.queue_summary = self.label('0 ЗАЯВОК', 'micro')
         heading.addWidget(self.queue_summary)
         center.addLayout(heading)
-        reward_line = QHBoxLayout()
+        self.rewards_panel = QWidget()
+        reward_line = QHBoxLayout(self.rewards_panel)
+        reward_line.setContentsMargins(0, 0, 0, 0)
         reward_line.addWidget(self.label('НАГРАДА', 'micro'))
         self.settings_wheel_guard = SettingsWheelGuard(self)
         self.rewards = QComboBox()
@@ -452,7 +475,7 @@ class Main(QMainWindow):
         self.reward_refresh_button.setToolTip('Загрузить награды Twitch и применить длительность, указанную в их названиях')
         self.reward_refresh_button.setEnabled(False)
         self.button('Создать награду', self.create_twitch_reward, reward_line)
-        center.addLayout(reward_line)
+        center.addWidget(self.rewards_panel)
         self.tabs = QTabWidget()
         self.tabs.setObjectName('pages')
         self.tabs.tabBar().hide()
@@ -481,7 +504,7 @@ class Main(QMainWindow):
         self.download_error.setTextInteractionFlags(Qt.TextSelectableByMouse)
         error_layout.addWidget(self.download_error)
         self.yandex_settings_button = QPushButton('Настроить Яндекс Музыку')
-        self.yandex_settings_button.clicked.connect(lambda: self.tabs.setCurrentIndex(3))
+        self.yandex_settings_button.clicked.connect(lambda: self.open_settings('music', self.yandex_settings))
         error_layout.addWidget(self.yandex_settings_button, 0, Qt.AlignLeft)
         self.vk_settings_button = QPushButton('Настроить VK Музыку')
         self.vk_settings_button.clicked.connect(self.open_vk_settings)
@@ -553,12 +576,25 @@ class Main(QMainWindow):
         right.setSpacing(12)
         self.deck = DeckDisplay()
         right.addWidget(self.deck)
-        review = self.panel()
+        review = self.review_panel = self.panel()
         review.setFixedWidth(264)
         review_lay = QVBoxLayout(review)
         review_lay.setContentsMargins(14, 15, 14, 15)
         review_lay.setSpacing(4)
-        review_lay.addWidget(self.label('REVIEW.EXE  /  ОЦЕНКА', 'section'))
+        review_header = QHBoxLayout()
+        review_header.setSpacing(4)
+        review_header.addWidget(self.label('ОЦЕНКА', 'section'), 1)
+        self.review_modes = QButtonGroup(review)
+        self.review_mode_buttons = {}
+        self.rating_mode = 'track'
+        for mode, caption in (('track', 'Трек'), ('beat', 'Бит')):
+            button = self.button(caption, lambda _, value=mode: self.set_rating_mode(value), review_header)
+            button.setObjectName('reviewMode')
+            button.setCheckable(True)
+            button.setChecked(mode == 'track')
+            self.review_modes.addButton(button)
+            self.review_mode_buttons[mode] = button
+        review_lay.addLayout(review_header)
         self.rating_target = self.label('Выбери заявку в очереди', 'muted')
         self.rating_target.setWordWrap(True)
         self.rating_target.setMaximumHeight(45)
@@ -567,22 +603,10 @@ class Main(QMainWindow):
         self.text_rating_enabled.setChecked(True)
         self.text_rating_enabled.toggled.connect(self.update_rating_total)
         review_lay.addWidget(self.text_rating_enabled)
-        self.criterion_spins = {}
-        criteria_form = QFormLayout()
-        criteria_form.setVerticalSpacing(4)
-        for key, caption in CRITERIA:
-            spin = QSpinBox()
-            spin.setObjectName('criterionScore')
-            spin.setRange(0, 6)
-            spin.setSpecialValueText('—')
-            spin.setSuffix(' / 6')
-            spin.setFixedWidth(78)
-            spin.setFixedHeight(26)
-            spin.setToolTip('Выбери оценку от 1 до 6')
-            spin.valueChanged.connect(self.update_rating_total)
-            self.criterion_spins[key] = spin
-            criteria_form.addRow(self.label(caption, 'muted'), spin)
-        review_lay.addLayout(criteria_form)
+        self.rating_pages = QStackedWidget()
+        self.criterion_sliders, self.criterion_values = self.add_rating_page(CRITERIA)
+        self.beat_sliders, self.beat_values = self.add_rating_page(BEAT_CRITERIA)
+        review_lay.addWidget(self.rating_pages)
         self.rating_total = self.label('— / 66', 'section')
         self.rating_total.setStyleSheet('font-size: 26px; font-weight: bold;')
         review_lay.addWidget(self.rating_total)
@@ -600,9 +624,6 @@ class Main(QMainWindow):
         self.list.currentItemChanged.connect(self.select_review)
         self.audio_waves = AudioWaves()
         review_lay.addWidget(self.audio_waves, 1)
-        note = self.label('Оценка попадёт в профиль зрителя.\nМожно изменить после прослушивания.', 'micro')
-        note.setWordWrap(True)
-        review_lay.addWidget(note)
         right.addWidget(review, 1)
         workspace.addLayout(right)
         main.addLayout(workspace, 1)
@@ -611,8 +632,8 @@ class Main(QMainWindow):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         if hasattr(self, 'deck'):
-            self.deck.setVisible(self.height() >= 960)
-            self.rail_footer.setVisible(self.height() >= 760)
+            self.deck.setVisible(self.height() >= 960 and self.tabs.currentIndex() != 3)
+            self.rail_footer.setVisible(self.interface_style not in ('guilty_knight', 'portable_y2k') and self.height() >= 760)
 
     def navigation_changed(self, index):
         for i, button in enumerate(self.nav_buttons):
@@ -620,6 +641,12 @@ class Main(QMainWindow):
         titles = ('QUEUE / ОЧЕРЕДЬ', 'VIEWERS / ЗРИТЕЛИ', 'HISTORY / ИСТОРИЯ', 'SETTINGS / НАСТРОЙКИ', 'ALBUMS / АЛЬБОМЫ', 'TELEGRAM / MP3')
         self.page_title.setText(titles[index] if 0 <= index < len(titles) else titles[0])
         self.update_section_count()
+        in_settings = index == 3
+        self.request_panel.setVisible(not in_settings)
+        self.queue_summary.setVisible(not in_settings)
+        self.review_panel.setVisible(not in_settings)
+        self.deck.setVisible(not in_settings and self.height() >= 960)
+        self.rewards_panel.setVisible(not in_settings or self.settings_sections['stream'][0].isChecked())
         widget = self.history_list if index == 2 else self.list if index == 0 else None
         if widget and widget.currentItem():
             self.select_review(widget.currentItem())
@@ -629,18 +656,40 @@ class Main(QMainWindow):
         page.setObjectName('page')
         layout = QVBoxLayout(page)
         layout.setContentsMargins(0, 0, 0, 0)
-        scroll = QScrollArea()
-        scroll.setObjectName('settingsScroll')
-        scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        body = QWidget()
-        content = QVBoxLayout(body)
-        content.setContentsMargins(0, 4, 8, 4)
-        content.setSpacing(12)
-        self.binary_updates=BinaryUpdateSettings(self,APP)
-        content.addWidget(self.binary_updates)
+        layout.setSpacing(9)
+        navigation = QHBoxLayout()
+        navigation.setSpacing(6)
+        self.settings_buttons = QButtonGroup(page)
+        self.settings_pages = QStackedWidget(page)
+        self.settings_sections = {}
+        sections = {}
+        for key, title in (('appearance', 'Оформление'), ('stream', 'Стрим'), ('telegram', 'Telegram'),
+                           ('music', 'Музыка'), ('updates', 'Обновления'), ('games', 'Мини-игры')):
+            button = self.button(title, lambda _, section=key: self.select_settings(section), navigation)
+            button.setObjectName('settingsNav')
+            button.setCheckable(True)
+            button.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+            self.settings_buttons.addButton(button)
+            scroll = QScrollArea()
+            scroll.setObjectName('settingsScroll')
+            scroll.setWidgetResizable(True)
+            scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            body = QWidget()
+            body.setObjectName('settingsBody')
+            section = QVBoxLayout(body)
+            section.setContentsMargins(2, 1, 8, 6)
+            section.setSpacing(12)
+            scroll.setWidget(body)
+            self.settings_pages.addWidget(scroll)
+            self.settings_sections[key] = (button, scroll)
+            sections[key] = section
+        layout.addLayout(navigation)
+        layout.addWidget(self.settings_pages, 1)
+
+        self.binary_updates = BinaryUpdateSettings(self, APP)
+        sections['updates'].addWidget(self.binary_updates)
         self.order_notifications = OrderNotifications(self, APP)
-        content.addWidget(self.order_notifications)
+        sections['stream'].addWidget(self.order_notifications)
         appearance = QGroupBox('ОФОРМЛЕНИЕ ИНТЕРФЕЙСА')
         appearance_layout = QFormLayout(appearance)
         self.interface_style_picker = QComboBox()
@@ -650,23 +699,20 @@ class Main(QMainWindow):
         self.interface_style_picker.setCurrentIndex(self.interface_style_picker.findData(self.interface_style))
         self.interface_style_picker.currentIndexChanged.connect(self.apply_interface_style)
         appearance_layout.addRow('Стиль интерфейса', self.interface_style_picker)
-        preview = QPushButton('Пример кнопки')
-        preview.setCheckable(True)
-        preview.setToolTip('Нажми, чтобы увидеть выбранное состояние')
-        appearance_layout.addRow('Предпросмотр', preview)
-        description = self.label('Dark Goth — гравированные рамки, потёртый металл и бордовая подсветка.', 'muted')
-        description.setWordWrap(True)
-        appearance_layout.addRow(description)
-        content.addWidget(appearance)
+        self.style_description = self.label('', 'muted')
+        self.style_description.setWordWrap(True)
+        appearance_layout.addRow(self.style_description)
+        sections['appearance'].addWidget(appearance)
         games_box = QGroupBox('Мини-игры')
         games_layout = QHBoxLayout(games_box)
         self.iq_test_button = self.button(IQ_TITLE, lambda: self.open_quiz(iq_test=True), games_layout)
         self.anime_quiz_button = self.button(ANIME_TITLE, self.open_quiz, games_layout)
-        content.addWidget(games_box)
+        sections['games'].addWidget(games_box)
         bot_box = QGroupBox('TELEGRAM · ПРИЁМ MP3')
         bot_layout = QVBoxLayout(bot_box)
         bot_hint = QLabel('Зритель входит через Twitch в личном чате бота, отправляет MP3 и текст. '
-                          'Трек попадает в очередь только после подходящей награды с кодом от бота.')
+                          'Трек попадает в очередь после подходящей награды с кодом от бота.\n'
+                          'Облачный режим получает заявки и MP3 напрямую через Cloudflare Worker.')
         bot_hint.setWordWrap(True)
         bot_layout.addWidget(bot_hint)
         self.private_bot_status = QLabel('Бот не подключён')
@@ -674,21 +720,22 @@ class Main(QMainWindow):
         self.private_bot_status.setWordWrap(True)
         bot_layout.addWidget(self.private_bot_status)
         actions = QHBoxLayout()
-        self.button('Подключить бота', self.configure_private_bot, actions)
+        self.button('Подключить локального бота', self.configure_private_bot, actions)
+        self.button('Подключить облачного бота', self.configure_cloud_bot, actions)
         self.button('Отключить', self.stop_private_bot, actions)
         self.button('Прокси Telegram', self.configure_telegram_proxy, actions)
         bot_layout.addLayout(actions)
-        background = QCheckBox('Оставлять TwitchTune и бота в трее при закрытии окна')
+        background = QCheckBox('Оставлять TwitchTune в трее при закрытии окна')
         background.setChecked(bool(self.cfg.get('telegram_keep_running')))
         background.setEnabled(QSystemTrayIcon.isSystemTrayAvailable())
         background.toggled.connect(self.save_background_mode)
         bot_layout.addWidget(background)
-        if sys.platform == 'win32' and getattr(sys, 'frozen', False):
+        if packaged_windows():
             autostart = QCheckBox('Запускать в трее при входе в Windows')
             autostart.setChecked(self.windows_startup().contains('TwitchTune'))
             autostart.toggled.connect(self.set_windows_startup)
             bot_layout.addWidget(autostart)
-        content.addWidget(bot_box)
+        sections['telegram'].addWidget(bot_box)
         bridge_box = QGroupBox('Выполнение заказов Twitch · Расширение')
         bridge_layout = QVBoxLayout(bridge_box)
         hint = QLabel('Закрывает заказ после полного прослушивания и сохранения оценки. Работает с наградами, созданными на сайте Twitch.\n'
@@ -705,21 +752,21 @@ class Main(QMainWindow):
         self.button('Подключить расширение',self.install_browser_bridge,bridge_layout)
         self.button('Открыть файлы расширения',self.open_browser_extension,bridge_layout)
         self.button('Открыть очередь Twitch',self.open_twitch_queue,bridge_layout)
-        content.addWidget(bridge_box)
+        sections['stream'].addWidget(bridge_box)
         self.donation_settings=DonationSettings(self,APP)
-        content.addWidget(self.donation_settings)
-        self.build_yandex_settings(content)
+        sections['stream'].addWidget(self.donation_settings)
+        self.yandex_settings = self.build_yandex_settings(sections['music'])
         self.vk_settings = VKSettings(self, APP)
-        content.addWidget(self.vk_settings)
-        self.settings_scroll = scroll
+        sections['music'].addWidget(self.vk_settings)
+        self.lyrics_cloud_settings = LyricsCloudSettings(self)
+        sections['music'].addWidget(self.lyrics_cloud_settings)
+        self.mvsep_settings = MVSEPSettings(self)
+        sections['music'].addWidget(self.mvsep_settings)
         self.palette_options = QWidget()
         palette_layout = QVBoxLayout(self.palette_options)
         palette_layout.setContentsMargins(0, 0, 0, 0)
         palette_layout.setSpacing(12)
         palette_layout.addWidget(self.label('Цвет интерфейса', 'section'))
-        intro = self.label('Тёмный корпус и аппаратный стиль остаются. Меняются подсветка, дисплей, кнопки и оттенок панелей.', 'muted')
-        intro.setWordWrap(True)
-        palette_layout.addWidget(intro)
         grid = QGridLayout()
         grid.setSpacing(10)
         self.theme_buttons = {}
@@ -732,13 +779,26 @@ class Main(QMainWindow):
         self.theme_description = self.label('', 'muted')
         self.theme_description.setWordWrap(True)
         palette_layout.addWidget(self.theme_description)
-        palette_layout.addWidget(self.label('Применяется сразу · сохраняется автоматически', 'micro'))
-        content.addWidget(self.palette_options)
-        content.addStretch()
-        scroll.setWidget(body)
-        self.settings_wheel_guard.protect_children(body)
-        layout.addWidget(scroll)
+        sections['appearance'].addWidget(self.palette_options)
+        for key, section in sections.items():
+            section.addStretch(1)
+            self.settings_wheel_guard.protect_children(self.settings_sections[key][1].widget())
+        self.select_settings('appearance')
         self.tabs.addTab(page, 'Настройки')
+
+    def select_settings(self, section):
+        button, scroll = self.settings_sections[section]
+        self.settings_pages.setCurrentWidget(scroll)
+        button.setChecked(True)
+        if self.tabs.currentIndex() == 3:
+            self.rewards_panel.setVisible(section == 'stream')
+        return scroll
+
+    def open_settings(self, section, target=None):
+        self.tabs.setCurrentIndex(3)
+        scroll = self.select_settings(section)
+        if target is not None:
+            scroll.ensureWidgetVisible(target, 0, 10)
 
     def open_quiz(self, *, iq_test=False):
         dialog = QuizDialog(self, iq_test=iq_test)
@@ -801,6 +861,7 @@ class Main(QMainWindow):
         form.addWidget(self.yandex_session_info)
         self.yandex_auth.currentIndexChanged.connect(self.save_yandex_source)
         layout.addWidget(box)
+        return box
 
     def save_yandex_source(self, *_):
         self.cfg['yandex_auth'] = self.yandex_auth.currentData()
@@ -862,14 +923,32 @@ class Main(QMainWindow):
 
     def apply_theme(self, key, persist=True):
         self.theme_key = normalize_theme(key)
-        self.setStyleSheet(stylesheet(self.theme_key, self.interface_style))
         goth = self.interface_style == 'dark_goth'
         for speaker in (self.bio_speaker_left, self.bio_speaker_right):
             speaker.setVisible(self.interface_style == 'biohazard')
-        deck = {'dark_goth': 'DARK GOTH', 'biohazard': 'BIOHAZARD PSP'}.get(self.interface_style, 'ACID DECK')
+        portable = self.interface_style == 'portable_y2k'
+        compact = self.interface_style in ('guilty_knight', 'portable_y2k')
+        self.workspace_screen.setObjectName('portableScreen' if portable else 'metal')
+        self.navigation_rail.setObjectName('workspaceNav' if compact else 'metal')
+        self.navigation_rail.setFixedWidth(134 if compact else 164)
+        self.brand_mark.setFixedSize(*((36, 36) if compact else (48, 48)))
+        self.main_layout.setContentsMargins(*((13, 9, 13, 10) if compact else (22, 15, 22, 16)))
+        self.main_layout.setSpacing(8 if compact else 12)
+        for label in (self.header_tag, self.navigation_label):
+            label.setVisible(not compact)
+        self.rail_footer.setVisible(not compact and self.height() >= 760)
+        self.log_button.setText('Журнал' if compact else 'Журнал событий')
+        for button in self.nav_buttons:
+            caption = button.property('fullCaption')
+            button.setText(caption.split('  ', 1)[1] if compact else caption)
+            button.setFixedHeight(35 if compact else 42)
+        deck = {'dark_goth': 'DARK GOTH', 'biohazard': 'BIOHAZARD PSP',
+                'guilty_knight': 'GUILTY KNIGHT', 'portable_y2k': 'PORTABLE Y2K'}.get(self.interface_style, 'ACID DECK')
         self.setWindowTitle(f'TwitchTune · {deck}')
-        self.wordmark_subtitle.setText(f'{deck}  /  STREAM MUSIC SYSTEM')
+        self.wordmark_subtitle.setText(deck if portable else f'{deck}  /  STREAM MUSIC SYSTEM')
         self.palette_options.setVisible(not goth)
+        self.style_description.setText(STYLE_DESCRIPTIONS[self.interface_style])
+        self.setStyleSheet(stylesheet(self.theme_key, self.interface_style))
         self.show_cover(self.store.get(self.current) if self.current else None)
         for value, button in self.theme_buttons.items():
             button.setChecked(value == self.theme_key)
@@ -887,30 +966,83 @@ class Main(QMainWindow):
             except OSError:
                 QMessageBox.warning(self, 'Настройки', 'Цвет применён, но сохранить выбор не удалось.')
 
+    def add_rating_page(self, criteria):
+        panel = QWidget()
+        criteria_grid = QGridLayout(panel)
+        criteria_grid.setContentsMargins(0, 0, 0, 0)
+        sliders, values = {}, {}
+        criteria_grid.setHorizontalSpacing(7)
+        criteria_grid.setVerticalSpacing(3)
+        criteria_grid.setColumnStretch(1, 1)
+        scale = QHBoxLayout()
+        scale.addWidget(self.label('1', 'micro'))
+        scale.addStretch()
+        scale.addWidget(self.label(str(CRITERION_MAX), 'micro'))
+        criteria_grid.addLayout(scale, 0, 1)
+        for index, (key, caption) in enumerate(criteria, 1):
+            label = self.label('Сведение' if key == 'mix' else caption, 'muted')
+            label.setToolTip(caption)
+            label.setFixedWidth(83)
+            slider = RatingSlider(caption)
+            slider.setMinimumWidth(84)
+            slider.setFixedHeight(19)
+            slider.scoreChanged.connect(self.update_rating_total)
+            value = self.label('—', 'criterionValue')
+            value.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            value.setFixedWidth(24)
+            sliders[key] = slider
+            values[key] = value
+            criteria_grid.addWidget(label, index, 0)
+            criteria_grid.addWidget(slider, index, 1)
+            criteria_grid.addWidget(value, index, 2)
+        self.rating_pages.addWidget(panel)
+        return sliders, values
+
+    def set_rating_mode(self, mode):
+        self.rating_mode = mode
+        self.review_mode_buttons[mode].setChecked(True)
+        self.rating_pages.setCurrentIndex(int(mode == 'beat'))
+        self.text_rating_enabled.setVisible(mode == 'track')
+        self.comment.setPlaceholderText('Комментарий к биту…' if mode == 'beat' else 'Комментарий к треку…')
+        self.update_rating_total()
+
     def rating_draft(self):
-        return ({key: spin.value() for key, spin in self.criterion_spins.items()},
-                self.text_rating_enabled.isChecked(), self.comment.text())
+        return ({key: slider.score() for key, slider in self.criterion_sliders.items()},
+                {key: slider.score() for key, slider in self.beat_sliders.items()},
+                self.text_rating_enabled.isChecked(), self.comment.text(), self.rating_mode)
 
     def restore_rating_draft(self, draft):
-        scores, enabled, comment = draft
-        for key, spin in self.criterion_spins.items():
-            spin.setValue(scores.get(key) or 0)
+        track, beat, enabled, comment, mode = draft
+        for sliders, scores in ((self.criterion_sliders, track), (self.beat_sliders, beat)):
+            for key, slider in sliders.items():
+                slider.restore_score(scores.get(key))
         self.text_rating_enabled.setChecked(enabled)
         self.comment.setText(comment)
-        self.update_rating_total()
+        self.set_rating_mode(mode)
 
     def update_rating_total(self, *_):
         if not hasattr(self, 'rating_hint'):
             return
-        enabled = self.text_rating_enabled.isChecked()
+        track, beat, text_enabled, _, mode = self.rating_draft()
         row = self.selected()
-        for key, spin in self.criterion_spins.items():
-            spin.setEnabled(bool(row) and (key != 'text' or enabled))
+        for scores, sliders, labels in ((track, self.criterion_sliders, self.criterion_values),
+                                         (beat, self.beat_sliders, self.beat_values)):
+            for key, slider in sliders.items():
+                active = bool(row) and (key != 'text' or text_enabled)
+                slider.setEnabled(active)
+                labels[key].setText(str(scores[key]) if active and scores[key] is not None else '—')
+        for button in self.review_mode_buttons.values():
+            button.setEnabled(bool(row))
         self.text_rating_enabled.setEnabled(bool(row))
+        scores, enabled = (beat, False) if mode == 'beat' else (track, text_enabled)
         try:
-            total = calculate({key: spin.value() for key, spin in self.criterion_spins.items()}, enabled)
+            values, maximum = scores_for_save(row, scores, enabled, mode)
+            total = calculate(values, enabled, maximum=maximum, mode=mode)
             self.rating_total.setText(f'{total} / 66')
-            self.rating_hint.setText('С текстом' if enabled else 'Без текста · максимум тоже 66')
+            if maximum != CRITERION_MAX:
+                self.rating_hint.setText('Сохранённая оценка · шкала 1–10')
+            else:
+                self.rating_hint.setText('Оценка бита' if mode == 'beat' else ('С текстом' if enabled else 'Без текста'))
             complete = True
         except ValueError:
             self.rating_total.setText('— / 66')
@@ -1010,6 +1142,15 @@ class Main(QMainWindow):
         volume = QVBoxLayout(right)
         volume.setContentsMargins(15, 10, 0, 10)
         volume.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        player_options = QHBoxLayout()
+        player_options.addStretch()
+        self.mix_button = self.button('Бит', self.toggle_instrumental, player_options)
+        self.mix_button.setObjectName('lyricsButton')
+        self.mix_button.setFixedHeight(24)
+        self.mix_button.setAccessibleName('Инструментал или оригинал')
+        self.mix_using_mvsep = bool(self.cfg.get('mvsep_enabled'))
+        self.update_mix_button()
+        volume.addLayout(player_options)
         volume.addWidget(self.label('VOLUME / ГРОМКОСТЬ', 'micro'), 0, Qt.AlignRight)
         volume_line = QHBoxLayout()
         volume_line.addStretch()
@@ -1076,6 +1217,9 @@ class Main(QMainWindow):
             return self.lyrics_resolver.search(artist, title, row.get('duration', 0), row=row, cancelled=lambda: not active())
         self.run_async(lookup, found, failed)
 
+    def open_lyrics_cloud_settings(self):
+        self.open_settings('music', self.lyrics_cloud_settings)
+
     def show_lyrics(self):
         row = self.store.get(self.playing_track_id()) if self.current else None
         if not row:
@@ -1116,7 +1260,7 @@ class Main(QMainWindow):
             return
         self.displayed_cover = key
         pixmap = QPixmap(path) if path else QPixmap()
-        if pixmap.isNull() and self.interface_style == 'dark_goth':
+        if pixmap.isNull() and self.interface_style in ('dark_goth', 'portable_y2k'):
             self.cover_badge.setText('TT')
             self.cover_badge.setToolTip(row['title'] if row else 'TwitchTune')
             return
@@ -1168,6 +1312,17 @@ class Main(QMainWindow):
             bot, status = data
             if bot is self.telegram_orders:
                 self.private_bot_status.setText(status)
+        elif typ == 'cloud_bot':
+            bot, kind, value = data
+            if bot is self.telegram_orders and not bot.stop.is_set():
+                if kind == 'status':
+                    self.private_bot_status.setText(value)
+                elif kind == 'added':
+                    self.order_notifications.notify()
+                    self.log.appendPlainText('MP3 из Telegram добавлен по награде Twitch.')
+                    self.refresh()
+                elif kind == 'log':
+                    self.log.appendPlainText(value)
         elif typ == 'callback':
             callback, value = data
             callback(value)
@@ -1243,6 +1398,8 @@ class Main(QMainWindow):
         self.browser_bridge_heartbeat()
         self.flush_twitch_completions()
         self.refresh_reward_catalog()
+        if self.cfg.get('telegram_cloud_origin') and self.telegram_orders is None:
+            self.start_private_bot_if_ready()
 
     def refresh_reward_catalog(self, manual=False):
         client = self.client
@@ -1526,6 +1683,9 @@ class Main(QMainWindow):
             except ValueError as exc:
                 self.log.appendPlainText('Заявка Telegram отклонена: ' + str(exc))
                 return
+            except sqlite3.Error:
+                self.log.appendPlainText('Не удалось сохранить награду Telegram в базе TwitchTune.')
+                return
         if TELEGRAM_PAUSED and telegram_delivery_note(event.get('user_input', '')):
             self.log.appendPlainText(f"Заявка от {event.get('user_name', 'зритель')}: пропущена — трек в Telegram.")
             return
@@ -1688,7 +1848,7 @@ class Main(QMainWindow):
         self.album_track_index=index
         row=tracks[index]
         self.store.update(parent['id'],status='Играет')
-        self.player.setSource(QUrl.fromLocalFile(row['path']))
+        self.set_track_source(row['path'])
         self.now_title.setText(f"[{index+1}/{len(tracks)}] "+row['title'])
         self.now_title.setToolTip(parent['title']+' · '+row['title'])
         self.now_viewer.setText(parent['viewer']+' · '+parent['title'])
@@ -2001,7 +2161,57 @@ class Main(QMainWindow):
             self.log.appendPlainText('Токен бота не сохранился. Подключение работает до закрытия TwitchTune.')
             return
         self.cfg['telegram_mp3_enabled'] = True
+        self.cfg.pop('telegram_cloud_origin', None)
         save_config(APP, self.cfg)
+
+    def configure_cloud_bot(self):
+        if self.telegram_orders and self.telegram_orders.thread.is_alive():
+            QMessageBox.information(self, 'Telegram', 'Сначала отключи текущее подключение Telegram.')
+            return
+        if not self.cfg.get('client_id'):
+            QMessageBox.information(self, 'Telegram', 'Сначала подключи Twitch через публичный Client ID.')
+            return
+        endpoint, ok = QInputDialog.getText(self, 'Облачный Telegram', 'HTTPS-адрес Worker:',
+                                            text=self.cfg.get('telegram_cloud_origin', ''))
+        if not ok:
+            return
+        try:
+            origin = cloud_origin(endpoint)
+        except TelegramError as exc:
+            QMessageBox.warning(self, 'Облачный Telegram', str(exc))
+            return
+        key, ok = QInputDialog.getText(self, 'Облачный Telegram', 'Ключ синхронизации Worker:',
+                                       QLineEdit.Password)
+        if not ok or not key.strip():
+            return
+        try:
+            self.start_cloud_bot(origin, key.strip())
+        except (TelegramError, OSError, sqlite3.Error) as exc:
+            QMessageBox.warning(self, 'Облачный Telegram', str(exc))
+            return
+        try:
+            keyring.set_password(SYNC_SERVICE, origin, key.strip())
+        except Exception:
+            self.log.appendPlainText('Ключ синхронизации не сохранился. Подключение работает до закрытия TwitchTune.')
+            return
+        self.cfg.update(telegram_cloud_origin=origin, telegram_mp3_enabled=True)
+        save_config(APP, self.cfg)
+
+    def cloud_bot_connection(self):
+        owner = str(self.cfg.get('telegram_streamer_twitch_id') or '')
+        rewards = self.telegram_reward_options if self.twitch_rewards_connected else None
+        if self.reward_catalog_loaded and not self.active_reward_limits:
+            rewards = ()
+        return self.cfg['client_id'], owner, rewards
+
+    def start_cloud_bot(self, origin, key):
+        bot = CloudTelegram(origin, key, self.store, APP / 'tracks',
+                            lambda kind, value: self.incoming.emit('cloud_bot', (bot, kind, value)),
+                            self.cloud_bot_connection)
+        self.telegram_orders = bot
+        self.telegram_clients.append(bot)
+        self.private_bot_status.setText('Подключение к облачному боту…')
+        bot.start()
 
     def start_private_bot(self, token):
         bot = TelegramOrders(token, self.cfg['client_id'], self.telegram_inbox, APP / 'tracks',
@@ -2018,10 +2228,17 @@ class Main(QMainWindow):
         if not self.cfg.get('telegram_mp3_enabled') or not self.cfg.get('client_id'):
             return
         try:
-            token = keyring.get_password('TwitchTune.TelegramMP3', 'bot')
-            if token:
-                self.start_private_bot(token)
-                return
+            origin = self.cfg.get('telegram_cloud_origin')
+            if origin:
+                key = keyring.get_password(SYNC_SERVICE, origin)
+                if key:
+                    self.start_cloud_bot(origin, key)
+                    return
+            else:
+                token = keyring.get_password('TwitchTune.TelegramMP3', 'bot')
+                if token:
+                    self.start_private_bot(token)
+                    return
         except Exception:
             pass
         self.private_bot_status.setText('Подключи бота заново в настройках.')
@@ -2031,7 +2248,7 @@ class Main(QMainWindow):
             self.telegram_orders.close()
         self.cfg['telegram_mp3_enabled'] = False
         save_config(APP, self.cfg)
-        self.private_bot_status.setText('Бот отключён')
+        self.private_bot_status.setText('Подключение Telegram отключено')
 
     def build_telegram_tab(self):
         tab = QWidget()
@@ -2252,8 +2469,7 @@ class Main(QMainWindow):
         self.vk_settings_button.setVisible(bool(row and row['source'] == 'VK'))
 
     def open_vk_settings(self):
-        self.tabs.setCurrentIndex(3)
-        self.settings_scroll.ensureWidgetVisible(self.vk_settings)
+        self.open_settings('music', self.vk_settings)
 
     def load_rating(self, *_):
         row = self.selected()
@@ -2261,17 +2477,21 @@ class Main(QMainWindow):
         self.rating_target.setText(title if len(title) <= 75 else title[:72] + '…')
         self.rating_target.setToolTip(title)
         value = details(row) if row else None
-        self.restore_rating_draft((value['scores'] if value else {},
-                                   value['text_enabled'] if value else not row or row.get('submitted_lyrics') != '',
-                                   row['comment'] if row else ''))
+        mode = review_mode(value)
+        scores = slider_scores(value)
+        enabled = value['text_enabled'] if value and mode == 'track' else not row or row.get('submitted_lyrics') != ''
+        self.restore_rating_draft((scores if mode == 'track' else {}, scores if mode == 'beat' else {},
+                                   enabled, row['comment'] if row else '', mode))
 
     def save_rating(self):
         row = self.selected()
         if not row:
             return
         try:
-            scores, enabled, comment = self.rating_draft()
-            total = self.store.rate_criteria(row['id'], scores, enabled, comment)
+            track, beat, text_enabled, comment, mode = self.rating_draft()
+            scores, enabled = (beat, False) if mode == 'beat' else (track, text_enabled)
+            scores, maximum = scores_for_save(row, scores, enabled, mode)
+            total = self.store.rate_criteria(row['id'], scores, enabled, comment, maximum=maximum, mode=mode)
         except ValueError as exc:
             QMessageBox.warning(self, 'Оценка трека', str(exc))
             return
@@ -2495,7 +2715,7 @@ class Main(QMainWindow):
         self.player.stop()
         self.current = row['id']
         self.store.update(row['id'], status='Играет')
-        self.player.setSource(QUrl.fromLocalFile(row['path']))
+        self.set_track_source(row['path'])
         self.now_title.setText(row['title'])
         self.now_title.setToolTip(row['title'])
         self.now_viewer.setText('от ' + row['viewer'])
@@ -2513,12 +2733,142 @@ class Main(QMainWindow):
                 self.play_row(selected)
             else:
                 self.next_track()
+        elif self.mix_job is not None and getattr(self, 'mix_pending_playback', None) is not None:
+            position, resume = self.mix_pending_playback
+            self.mix_pending_playback = (position, not resume)
+        elif self.mix_transition is not None:
+            position, resume = self.mix_transition
+            self.mix_transition = (position, not resume)
         elif self.player.playbackState() == QMediaPlayer.PlayingState:
             self.player.pause()
         else:
             self.player.play()
 
+    def update_mix_button(self):
+        if self.mix_job is not None:
+            text = 'Отменяем…' if self.mix_job.is_set() else getattr(self, 'mix_progress', 'Подготовка… · отменить')
+            mode = 'Файл загружается в MVSEP; исходный трек приостановлен.' if getattr(self, 'mix_using_mvsep', False) else 'Обработка выполняется локально на CPU; исходный трек приостановлен.'
+            hint = text + '\n' + mode
+            enabled = bool(self.mix_original) and not self.mix_job.is_set()
+        else:
+            text = 'Оригинал' if self.mix_active else 'Бит'
+            hint = 'Вернуться к исходному треку' if self.mix_active else 'Подготовить версию без вокала'
+            enabled = bool(self.mix_original) and self.mix_transition is None
+        self.mix_button.setText(text)
+        self.mix_button.setToolTip(hint)
+        self.mix_button.setEnabled(enabled)
+
+    def set_track_source(self, path=''):
+        self.mix_pending_playback = None
+        if self.mix_job is not None:
+            self.mix_job.set()
+        self.mix_transition = None
+        self.mix_active = False
+        self.mix_original = path
+        self.player.setSource(QUrl.fromLocalFile(path) if path else QUrl())
+        self.update_mix_button()
+
+    def save_mvsep_enabled(self):
+        save_config(APP, self.cfg)
+
+    def toggle_instrumental(self):
+        if self.mix_job is not None:
+            self.mix_job.set()
+            self.update_mix_button()
+            return
+        if not self.mix_original or self.mix_transition is not None:
+            return
+        if self.mix_active:
+            self.switch_mix(self.mix_original, instrumental=False)
+            return
+        source, ident = self.mix_original, self.playing_track_id()
+        job = self.mix_job = Event()
+        self.mix_pending_playback = (self.player.position(), self.player.playbackState() == QMediaPlayer.PlayingState)
+        self.player.pause()
+        self.mix_progress = 'Подготовка… · отменить'
+        self.update_mix_button()
+
+        def progress(message):
+            def apply(value):
+                if self.mix_job is job and not job.is_set() and not self.closing:
+                    self.mix_progress = value
+                    self.update_mix_button()
+            self.incoming.emit('callback', (apply, message))
+
+        use_mvsep = bool(self.cfg.get('mvsep_enabled'))
+        self.mix_using_mvsep = use_mvsep
+        duration_seconds = self.player.duration() / 1000 if self.player.duration() > 0 else None
+
+        def prepare():
+            if use_mvsep:
+                from mvsep_provider import render
+                token = get_mvsep_key()
+                return render(source, Path(source).resolve().parent / (ident + '.stems'), token, job.is_set, progress=progress,
+                              duration=duration_seconds)
+            from instrumental_setup import load_instrumental
+            render = load_instrumental(Path(__file__).resolve().parent, APP, job.is_set)
+            return render(source, ident, APP / 'runtime' / 'models', job.is_set, progress=progress) if render else None
+
+        def finish(path=None, error=''):
+            if self.mix_job is not job:
+                return
+            self.mix_job = None
+            self.update_mix_button()
+            if self.closing or self.playing_track_id() != ident or self.mix_original != source:
+                return
+            playback = self.mix_pending_playback
+            self.mix_pending_playback = None
+            if job.is_set() or error or not path:
+                self.player.setPosition(playback[0])
+                if playback[1]:
+                    self.player.play()
+                if job.is_set():
+                    return
+            if error:
+                self.log.appendPlainText('Инструментал: ' + error)
+                QMessageBox.warning(self, 'Инструментал', error)
+            elif path:
+                self.switch_mix(str(path), instrumental=True, playback=playback)
+
+        self.run_async(prepare, finish, lambda error: finish(error=error))
+
+    def switch_mix(self, path, *, instrumental, playback=None):
+        self.mix_transition = playback or (self.player.position(),
+                                           self.player.playbackState() == QMediaPlayer.PlayingState)
+        self.mix_active = instrumental
+        self.update_mix_button()
+        token = self.mix_load_token = object()
+        self.player.setSource(QUrl.fromLocalFile(path))
+        def timeout():
+            if not self.closing and self.mix_transition is not None and self.mix_load_token is token:
+                self.player_error()
+        QTimer.singleShot(15000, timeout)
+
+    def player_error(self, *_):
+        self.log.appendPlainText('Плеер: ' + self.player.errorString())
+        if self.mix_transition is not None:
+            playback = self.mix_transition
+            self.mix_transition = None
+            if self.mix_active:
+                error = self.player.errorString() or 'истекло время загрузки'
+                self.switch_mix(self.mix_original, instrumental=False, playback=playback)
+                QMessageBox.warning(self, 'Инструментал', 'Плеер не смог открыть инструментал: ' + error + '. Возвращаем исходный трек.')
+            self.update_mix_button()
+
     def media_status(self, status):
+        if self.mix_transition is not None:
+            if status in (QMediaPlayer.LoadedMedia, QMediaPlayer.BufferedMedia):
+                position, resume = self.mix_transition
+                self.mix_transition = None
+                duration = self.player.duration()
+                self.player.setPosition(min(position, max(0, duration - 1)) if duration else position)
+                if resume:
+                    self.player.play()
+                self.update_mix_button()
+            return
+        # A queued original EndOfMedia can arrive just after we pause for rendering.
+        if status == QMediaPlayer.EndOfMedia and self.mix_job is not None and getattr(self, 'mix_pending_playback', None) is not None:
+            return
         if status == QMediaPlayer.EndOfMedia and self.current:
             row = self.store.get(self.current)
             if row and row['source']=='Альбом':
@@ -2549,7 +2899,7 @@ class Main(QMainWindow):
         self.lyrics_button.setEnabled(False)
         self.description_button.hide()
         self.player.stop()
-        self.player.setSource(QUrl())
+        self.set_track_source()
         self.now_title.setText('Ничего не играет')
         self.now_viewer.setText('Очередь готовых треков закончилась')
         self.show_cover(None)
@@ -2658,6 +3008,8 @@ class Main(QMainWindow):
             self.donation_settings.close_clients()
             self.down.stop.set()
             self.order_notifications.stop()
+            if self.mix_job is not None:
+                self.mix_job.set()
             self.player.stop()
         if self.jobs or self.donation_settings.alive() or any(c.thread and c.thread.is_alive() for c in self.telegram_clients):
             event.ignore()

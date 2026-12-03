@@ -36,6 +36,30 @@ class VKSessionTests(unittest.TestCase):
     def test_authenticated_cookie_domain_wins_over_language_cookie(self):
         jar=CookieJar();jar.set_cookie(cookie('.vk.ru','remixlang','0'));jar.set_cookie(cookie('.vk.com','remixsid','DUMMY'))
         self.assertEqual(vk_host(Mock(cookiejar=jar)),'vk.com')
+    def test_snapshot_reuses_scoped_session_and_ignores_stale_profile(self):
+        from music_sessions import clear_snapshot
+
+        with tempfile.TemporaryDirectory() as folder:
+            active = [True]
+            settings = {'vk_auth': 'chrome', '_local_auth_directory': folder,
+                        '_vk_session_current': lambda: active[0]}
+            browser = CookieJar()
+            browser.set_cookie(cookie('.vk.ru', 'remixsid', 'DUMMY'))
+            browser.set_cookie(cookie('.example.test', 'remixsid', 'OTHER'))
+            # Simulate the OS protection boundary without requiring Windows.
+            with patch('music_sessions.windows_protect', side_effect=lambda data, **_: data[::-1]), \
+                    patch('vk_session.extract_cookies_from_browser', return_value=browser) as read:
+                self.assertTrue(attach_vk_session(Mock(cookiejar=CookieJar()), settings))
+                self.assertTrue((Path(folder) / 'vk.dpapi').exists())
+                downloader = Mock(cookiejar=CookieJar())
+                self.assertTrue(attach_vk_session(downloader, settings))
+                read.assert_called_once()
+                self.assertEqual([c.domain for c in downloader.cookiejar], ['.vk.ru'])
+                active[0] = False
+                clear_snapshot(dict(settings, _vk_session_current=lambda: True), 'vk')
+                self.assertTrue(attach_vk_session(Mock(cookiejar=CookieJar()), settings))
+                self.assertFalse((Path(folder) / 'vk.dpapi').exists())
+
     def test_account_id_after_nested_config_is_recognized(self):
         for text in ('window.vk = {api: {id:999}, language: "{test}", id:77};', 'var vk = {"config":{"nested":[1,2]}, "id": 77};', 'vk.id = 77;'):
             self.assertEqual(page_user_id(text),77)

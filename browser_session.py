@@ -7,6 +7,41 @@ from pathlib import Path
 from yt_dlp.cookies import YoutubeDLCookieJar
 
 
+SESSION_BROWSERS = {
+    'firefox': 'Firefox', 'chrome': 'Chrome', 'edge': 'Edge', 'yandex': 'Яндекс Браузер',
+}
+
+
+def browser_cookie_source(browser, profile=''):
+    """Use the Chromium reader only with an explicit Yandex profile directory."""
+    if browser != 'yandex':
+        return browser, profile
+    from json import loads
+    from os import environ
+
+    local_data = environ.get('LOCALAPPDATA')
+    root = Path(local_data) / 'Yandex' / 'YandexBrowser' / 'User Data' if local_data else None
+    if profile:
+        chosen = Path(profile).expanduser()
+        if chosen.is_dir():
+            return 'chrome', str(chosen.resolve())
+        raise FileNotFoundError('Yandex Browser profile not found')
+    if root and root.is_dir():
+        try:
+            preferred = loads((root / 'Local State').read_text(encoding='utf-8-sig')).get('profile', {}).get('last_used')
+        except (OSError, ValueError, TypeError, AttributeError):
+            preferred = None
+        names = [name for name in (preferred, 'Default') if isinstance(name, str) and name == Path(name).name]
+        for name in names:
+            candidate = root / name
+            if (candidate / 'Network' / 'Cookies').is_file() or (candidate / 'Cookies').is_file():
+                return 'chrome', str(candidate.resolve())
+        for candidate in sorted(root.glob('Profile *')):
+            if (candidate / 'Network' / 'Cookies').is_file() or (candidate / 'Cookies').is_file():
+                return 'chrome', str(candidate.resolve())
+    raise FileNotFoundError('Yandex Browser profile not found')
+
+
 def firefox_profile(explicit=''):
     if explicit:
         path = Path(explicit).expanduser()
