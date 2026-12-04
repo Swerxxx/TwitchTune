@@ -55,9 +55,10 @@ async function readBody(request, limit = 128 * 1024) {
 }
 
 async function sync(db, body) {
-  const { client_id: clientId, owner, rewards } = body;
+  const { client_id: clientId, owner, rewards, link_orders: linkOrders = false } = body;
   requireValue(typeof clientId === 'string' && /^[a-z\d]{1,80}$/i.test(clientId));
   requireValue(owner === '' || (typeof owner === 'string' && twitchPattern.test(owner)));
+  requireValue(typeof linkOrders === 'boolean');
   requireValue(rewards === null || (Array.isArray(rewards) && rewards.length <= 100 && rewards.every(reward =>
     typeof reward?.id === 'string' && rewardPattern.test(reward.id) &&
     Number.isInteger(reward.limit) && reward.limit > 0 && reward.limit <= MAX_SECONDS &&
@@ -69,15 +70,16 @@ async function sync(db, body) {
   }
   const timestamp = now();
   await db.batch([
-    db.prepare(`INSERT INTO bot_settings (id,client_id,owner,rewards,online_until)
-      VALUES (1, ?, ?, COALESCE(?, '[]'), ?)
+    db.prepare(`INSERT INTO bot_settings (id,client_id,owner,rewards,online_until,link_orders)
+      VALUES (1, ?, ?, COALESCE(?, '[]'), ?, ?)
       ON CONFLICT(id) DO UPDATE SET client_id=excluded.client_id,
         owner=CASE WHEN excluded.owner='' THEN owner ELSE excluded.owner END,
-        rewards=COALESCE(?, rewards), online_until=excluded.online_until
+        rewards=COALESCE(?, rewards), online_until=excluded.online_until,
+        link_orders=?
       WHERE owner='' OR excluded.owner='' OR owner=excluded.owner`)
       .bind(clientId, owner, rewards && JSON.stringify(rewards), rewards?.length ? timestamp + 30 : 0,
-        rewards && JSON.stringify(rewards)),
-    db.prepare(`UPDATE mp3_drafts SET state='expired', lyrics=NULL, file_id=''
+        linkOrders, rewards && JSON.stringify(rewards), linkOrders),
+    db.prepare(`UPDATE mp3_drafts SET state='expired', lyrics=NULL, file_id='', track=''
       WHERE state IN ('staged','ready') AND created<=?`).bind(timestamp - DAY),
   ]);
   const [drafts, viewers] = await Promise.all([
@@ -86,7 +88,7 @@ async function sync(db, body) {
       WHERE a.stats_requested>=? AND (s.updated IS NULL OR s.updated<=?)
       ORDER BY COALESCE(s.updated,0), a.twitch LIMIT 25`, timestamp - 120, timestamp - 20),
   ]);
-  return { drafts, viewers };
+  return { drafts, viewers, public_queue: true };
 }
 
 async function publishStats(db, { viewers }) {
@@ -109,6 +111,38 @@ async function publishStats(db, { viewers }) {
          profile=excluded.profile, updated=excluded.updated`
     ).bind(JSON.stringify(queue), JSON.stringify(profile), now(), twitch)));
   }
+  return {};
+}
+
+async function publishQueue(db, body) {
+  const { total, entries } = body;
+  requireValue(Number.isInteger(total) && total >= 0 && total <= 100000 &&
+    Array.isArray(entries) && entries.length <= 100 && entries.every(entry => {
+      if (typeof entry?.title !== 'string' || entry.title.length < 1 || entry.title.length > 80 ||
+          typeof entry.private !== 'boolean' || !['mp3', 'link'].includes(entry.kind) ||
+          typeof entry.url !== 'string' || entry.url.length > 500) return false;
+      if (entry.private) return entry.url === '';
+      try {
+        const url = new URL(entry.url);
+        const host = url.hostname.toLowerCase();
+        const normalizedHost = host.startsWith('www.') ? host.slice(4) : host;
+        const hosts = new Set(['youtube.com','youtu.be','music.youtube.com','soundcloud.com','on.soundcloud.com',
+          'm.soundcloud.com','music.yandex.ru','music.yandex.com','music.yandex.kz','music.yandex.by',
+          'music.yandex.uz','open.spotify.com','vk.com','vk.ru','vkvideo.ru','music.vk.com','music.vk.ru']);
+        const youtubeVideo = ['youtube.com','music.youtube.com'].includes(normalizedHost) && url.pathname === '/watch' &&
+          /^\?v=[A-Za-z0-9_-]{11}$/.test(url.search) && !url.hash;
+        const youtubeShort = normalizedHost === 'youtu.be' && /^\/[A-Za-z0-9_-]{11}$/.test(url.pathname) && !url.search && !url.hash;
+        const safePath = (normalizedHost === 'soundcloud.com' && /^\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+\/?$/.test(url.pathname)) ||
+          (normalizedHost === 'open.spotify.com' && /^\/(?:intl-[a-z]+\/)?track\/[A-Za-z0-9]+\/?$/.test(url.pathname)) ||
+          (/^music\.yandex\.(?:ru|com|kz|by|uz)$/.test(normalizedHost) && /^\/(?:album\/\d+\/)?track\/\d+\/?$/.test(url.pathname)) ||
+          (['vk.com','vk.ru'].includes(normalizedHost) && /^\/audio-?\d+_\d+\/?$/.test(url.pathname));
+        return url.protocol === 'https:' && !url.username && !url.password && !url.port &&
+          (youtubeVideo || youtubeShort || (!url.search && !url.hash && safePath)) && hosts.has(normalizedHost) && entry.url === url.href;
+      } catch { return false; }
+    }));
+  await run(db, `INSERT INTO public_queue (id,total,entries,updated) VALUES (1,?,?,?)
+    ON CONFLICT(id) DO UPDATE SET total=excluded.total, entries=excluded.entries, updated=excluded.updated`,
+    total, JSON.stringify(entries), now());
   return {};
 }
 
@@ -145,9 +179,14 @@ async function claim(db, { code, twitch, reward, redemption }) {
   if (order.created <= now() - DAY || order.state !== 'ready') {
     throw new RequestError(422, 'Код MP3 истёк, ещё не готов или уже использован.');
   }
-  if (order.lyrics === null) throw new RequestError(422, 'Сначала добавь текст или нажми «Текста нет» в боте.');
+  if (order.kind === 'link') {
+    const cfg = await settings(db);
+    if (!cfg?.link_orders) throw new RequestError(422, 'Обнови TwitchTune до версии с поддержкой ссылок и повтори награду.');
+  } else if (order.lyrics === null) throw new RequestError(422, 'Сначала добавь текст или нажми «Текста нет» в боте.');
   const cfg = await settings(db);
-  const suitable = eligibleRewards(JSON.parse(cfg?.rewards ?? '[]'), order.duration);
+  const suitable = order.kind === 'link'
+    ? JSON.parse(cfg?.rewards ?? '[]')
+    : eligibleRewards(JSON.parse(cfg?.rewards ?? '[]'), order.duration);
   const selected = suitable.find(item => item.id === reward);
   if (!selected) {
     throw new RequestError(422, suitable.length
@@ -166,16 +205,17 @@ async function claim(db, { code, twitch, reward, redemption }) {
   return { order: orderDetails(order) };
 }
 
-function orderDetails({ id, code, twitch, title, artist, track, duration, lyrics }) {
-  return { id, code, twitch, title, artist, track, duration, lyrics };
+function orderDetails({ id, code, twitch, title, artist, track, duration, lyrics, kind }) {
+  return { id, code, twitch, title, artist, track, duration, lyrics, kind,
+    url: kind === 'link' ? track : '' };
 }
 
 async function finish(env, ctx, id, { redemption, state, error = '' }) {
   requireValue(typeof redemption === 'string' && redemptionPattern.test(redemption) &&
     ['accepted', 'failed', 'cancelled'].includes(state) && typeof error === 'string' && error.length <= 300);
-  const notice = state === 'accepted' ? 'Награда подтверждена. MP3 добавлен в очередь TwitchTune.'
+  const notice = state === 'accepted' ? 'Награда подтверждена. Трек добавлен в очередь TwitchTune.'
     : (error || 'Награда отменена. Пришли MP3 заново для новой заявки.');
-  const result = await run(env.DB, `UPDATE mp3_drafts SET state=?, lyrics=NULL, file_id='', notice=?
+  const result = await run(env.DB, `UPDATE mp3_drafts SET state=?, lyrics=NULL, file_id='', track='', notice=?
     WHERE id=? AND redemption=? AND state='claimed'`, state, notice, id, redemption);
   if (!result.meta.changes) {
     const order = await one(env.DB, 'SELECT state FROM mp3_drafts WHERE id=? AND redemption=?', id, redemption);
@@ -193,7 +233,7 @@ async function desktop(request, env, ctx, path) {
   const file = /^\/v1\/drafts\/([a-f0-9]{32})\/file$/.exec(path);
   if (request.method === 'GET' && file) {
     if (!env.TELEGRAM_BOT_TOKEN) throw new RequestError(503, 'Токен облачного бота ещё не настроен.');
-    const order = await one(env.DB, `SELECT file_id FROM mp3_drafts WHERE id=?
+    const order = await one(env.DB, `SELECT file_id FROM mp3_drafts WHERE id=? AND kind IN ('audio','document')
       AND (state='claimed' OR (state='staged' AND created>?))`, file[1], now() - DAY);
     if (!order) throw new RequestError(404, 'MP3 больше не доступен.');
     return download(env, order.file_id);
@@ -202,6 +242,7 @@ async function desktop(request, env, ctx, path) {
   const body = await readBody(request);
   if (path === '/v1/sync') return json(await sync(env.DB, body));
   if (path === '/v1/stats') return json(await publishStats(env.DB, body));
+  if (path === '/v1/queue') return json(await publishQueue(env.DB, body));
   if (path === '/v1/claim') return json(await claim(env.DB, body));
   const action = /^\/v1\/drafts\/([^/]+)\/(validate|finish)$/.exec(path);
   if (action && idPattern.test(action[1])) {
@@ -252,7 +293,7 @@ export default {
       env.DB.prepare('DELETE FROM viewer_sessions WHERE expires<=?').bind(timestamp),
       env.DB.prepare('DELETE FROM unlink_confirmations WHERE expires<=?').bind(timestamp),
       env.DB.prepare('DELETE FROM telegram_updates WHERE received<=?').bind(timestamp - 2 * DAY),
-      env.DB.prepare(`UPDATE mp3_drafts SET state='expired', lyrics=NULL, file_id='', notice=NULL
+      env.DB.prepare(`UPDATE mp3_drafts SET state='expired', lyrics=NULL, file_id='', track='', notice=NULL
         WHERE (state IN ('staged','ready') AND created<=?) OR (state='claimed' AND created<=?)`)
         .bind(timestamp - DAY, timestamp - 7 * DAY),
       env.DB.prepare(`DELETE FROM mp3_drafts WHERE state NOT IN ('staged','ready','claimed')

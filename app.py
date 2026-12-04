@@ -1342,8 +1342,13 @@ class Main(QMainWindow):
                 if kind == 'status':
                     self.private_bot_status.setText(value)
                 elif kind == 'added':
-                    self.order_notifications.notify()
-                    self.log.appendPlainText('MP3 из Telegram добавлен по награде Twitch.')
+                    row = self.store.get(value)
+                    if row and row['source'] != 'Telegram':
+                        self.submit_request(value)
+                        self.log.appendPlainText('Ссылка из Telegram добавлена по награде Twitch. TwitchTune загружает трек.')
+                    elif row:
+                        self.order_notifications.notify()
+                        self.log.appendPlainText('MP3 из Telegram добавлен по награде Twitch.')
                     self.refresh()
                 elif kind == 'log':
                     self.log.appendPlainText(value)

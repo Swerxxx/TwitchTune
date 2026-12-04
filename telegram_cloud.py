@@ -135,7 +135,16 @@ class CloudTelegram:
         client_id, owner, rewards = self.connection()
         options = None if rewards is None else [
             dict(id=ident, limit=limit, title=title[:300]) for ident, limit, title in rewards]
-        result = self.request('sync', dict(client_id=client_id, owner=owner, rewards=options))
+        result = self.request('sync', dict(client_id=client_id, owner=owner, rewards=options, link_orders=True))
+        # Public snapshot carries only sanitized titles and allowlisted links; the
+        # Worker stores it separately from per-viewer statistics.
+        snapshot = self.store.public_queue_snapshot()
+        if result.get('public_queue') is True:
+            try:
+                self.request('queue', snapshot)
+            except CloudError as exc:
+                # Queue publication must not block draft validation or reward retries.
+                self.emit('log', 'Не удалось обновить общую очередь Telegram.')
         if options is not None:
             self.process_redemptions({reward['id']: reward for reward in options})
         if result['viewers'] and not self.stop.is_set():
@@ -271,6 +280,20 @@ class CloudTelegram:
                                               (redemption,)).fetchone())
 
     def add_order(self, event, reward, order):
+        if order.get('kind') == 'link':
+            url = order.get('url')
+            if not isinstance(url, str):
+                raise CloudError('Worker вернул некорректную ссылку.', 422)
+            try:
+                ident = self.store.add(url, event['viewer'], event['redemption'], order['twitch'],
+                                       max_duration=reward['limit'], reward_title=reward['title'],
+                                       reward_id=reward['id'], reward_priority=event['priority'],
+                                       viewer_login=event['login'])
+            except ValueError as exc:
+                raise CloudError(str(exc), 422) from None
+            if ident:
+                return ident
+            return None
         ident = order['id']
         target = self.folder / (ident + '.mp3')
         with self.temp_file() as folder:

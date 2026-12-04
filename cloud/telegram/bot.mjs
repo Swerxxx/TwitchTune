@@ -1,12 +1,43 @@
 import { DAY, MAX_BYTES, eligibleRewards, now, one, run, settings } from './store.mjs';
 
 const menu = [{ text: 'Главное меню', callback_data: 'menu' }];
+const queueButton = [{ text: 'Вся очередь', callback_data: 'queue' }];
 const noLyrics = order => [{ text: 'Текста нет', callback_data: 'skip:' + order.code }];
+const linkPattern = /^https:\/\/(?:www\.)?(?:youtube\.com|music\.youtube\.com|youtu\.be|soundcloud\.com|m\.soundcloud\.com|on\.soundcloud\.com|music\.yandex\.(?:ru|com|kz|by|uz)|open\.spotify\.com|vk\.com|vk\.ru|vkvideo\.ru|music\.vk\.(?:com|ru))\//i;
+function validTrackUrl(value) {
+  try {
+    const url = new URL(value);
+    const host = url.hostname.toLowerCase().replace(/^www\./, '');
+    if (url.protocol !== 'https:' || url.username || url.password || url.port || url.hash) return false;
+    if (['youtube.com', 'music.youtube.com'].includes(host)) {
+      if (url.pathname === '/watch') return /^[A-Za-z0-9_-]{11}$/.test(url.searchParams.get('v') ?? '');
+      return /^\/(?:shorts|live)\/[A-Za-z0-9_-]{11}\/?$/.test(url.pathname) && !url.search;
+    }
+    if (host === 'youtu.be') return /^\/[A-Za-z0-9_-]{11}\/?$/.test(url.pathname) &&
+      [...url.searchParams.keys()].every(key => key === 'si');
+    if (host === 'open.spotify.com') return /^\/(?:intl-[a-z]+\/)?track\/[A-Za-z0-9]+\/?$/.test(url.pathname);
+    if (/^music\.yandex\.(?:ru|com|kz|by|uz)$/.test(host)) return /^\/(?:album\/\d+\/)?track\/\d+\/?$/.test(url.pathname);
+    if (['soundcloud.com','m.soundcloud.com'].includes(host)) return /^\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+\/?$/.test(url.pathname) && !url.search;
+    if (host === 'on.soundcloud.com') return /^\/[A-Za-z0-9]+\/?$/.test(url.pathname) && !url.search;
+    return ['vk.com','vk.ru'].includes(host) && /^\/audio-?\d+_\d+\/?$/.test(url.pathname) && !url.search;
+  } catch { return false; }
+}
+function canonicalOrderUrl(value) {
+  const url = new URL(value);
+  if (['youtube.com', 'music.youtube.com'].includes(url.hostname.toLowerCase().replace(/^www\./, '')) && url.pathname === '/watch') {
+    return 'https://www.youtube.com/watch?v=' + encodeURIComponent(url.searchParams.get('v'));
+  }
+  if (url.hostname.toLowerCase().replace(/^www\./, '') === 'youtu.be') {
+    return 'https://youtu.be' + url.pathname;
+  }
+  return value;
+}
 export const commands = [
   ['start', 'Главное меню и вход через Twitch'],
   ['profile', 'Профиль, заявки и средняя оценка'],
   ['pending', 'Трек в ожидании и код награды'],
-  ['queue', 'Место моих заявок в очереди'],
+  ['queue', 'Общая очередь и ссылки'],
+  ['myqueue', 'Место моих заявок в очереди'],
   ['cancel', 'Отменить подготовку MP3'],
   ['unlink', 'Отвязать или сменить Twitch'],
   ['streamer', 'Статус стримера'],
@@ -105,7 +136,7 @@ async function sendMenu(env, chat, viewer) {
   await send(env, chat, '🎧 TwitchTune\n\nTwitch подключён: ' + viewer.login
     + '\nПришли MP3 как аудио или файл.', [
     [{ text: 'Моя заявка', callback_data: 'pending' }, { text: 'Мой профиль', callback_data: 'profile' }],
-    [{ text: 'Очередь', callback_data: 'queue' }, { text: 'Помощь', callback_data: 'help' }],
+      [{ text: 'Вся очередь', callback_data: 'queue' }, { text: 'Мои места', callback_data: 'myqueue' }],
   ]);
 }
 
@@ -138,6 +169,7 @@ async function beginLogin(env, chat) {
   await send(env, chat, '🎧 TwitchTune\n\nВведи код ' + session.user_code
     + ' на Twitch. После подтверждения вернись сюда и нажми «Проверить вход».', [
     [{ text: 'Войти через Twitch', url: session.url }], [{ text: 'Проверить вход', callback_data: 'login' }],
+    queueButton,
   ]);
 }
 
@@ -182,7 +214,7 @@ async function sendPending(env, chat) {
   const order = await pending(env.DB, chat);
   if (!order) return send(env, chat, 'Нет MP3 в ожидании. Пришли новый трек.', [menu]);
   if (order.state === 'claimed') return send(env, chat, 'Награда получена. TwitchTune добавляет MP3 в очередь.', [menu]);
-  if (order.lyrics === null) {
+  if (order.kind !== 'link' && order.lyrics === null) {
     return send(env, chat, order.title + '\n\nПришли текст песни одним сообщением или нажми «Текста нет».',
       [noLyrics(order), menu]);
   }
@@ -191,13 +223,18 @@ async function sendPending(env, chat) {
   }
   const cfg = await settings(env.DB);
   if (!cfg || cfg.online_until <= now()) {
-    return send(env, chat, 'MP3 и текст готовы. Награду можно оформить после подключения TwitchTune. Проверь /pending.', [menu]);
+    return send(env, chat, 'Заявка готова. Награду можно оформить после подключения TwitchTune. Проверь /pending.', [menu]);
   }
-  const rewards = eligibleRewards(JSON.parse(cfg.rewards), order.duration);
+  if (order.kind === 'link' && !cfg.link_orders) {
+    return send(env, chat, 'Ссылка сохранена. Обнови TwitchTune до версии с поддержкой ссылок, чтобы получить код награды.', [menu]);
+  }
+  const rewards = order.kind === 'link' ? JSON.parse(cfg.rewards) : eligibleRewards(JSON.parse(cfg.rewards), order.duration);
   if (!rewards.length) return send(env, chat, 'Подходящих наград пока нет. Проверь /pending позже.', [menu]);
   const names = rewards.map(reward => reward.title).join(' / ').slice(0, 2500);
+  const linkNote = order.kind === 'link'
+    ? '\nВыбери награду с подходящим лимитом: TwitchTune измерит реальную длительность при загрузке и отклонит более длинный трек.' : '';
   await send(env, chat, order.title + '\n\nВыбери награду «' + names + '» и вставь в её поле:\n\nв тг '
-    + order.code + '\n\nКод действует 24 часа с загрузки MP3.', [menu]);
+    + order.code + '\n\nКод действует 24 часа.' + linkNote, [menu]);
 }
 
 async function stage(env, chat, viewer, message, file, kind) {
@@ -208,7 +245,7 @@ async function stage(env, chat, viewer, message, file, kind) {
     return sendPending(env, chat);
   }
   if (await pending(env.DB, chat)) return send(env, chat, 'У тебя уже есть MP3. Продолжи через /pending.', [menu]);
-  await run(env.DB, `UPDATE mp3_drafts SET state='expired', lyrics=NULL, file_id='', notice=NULL
+  await run(env.DB, `UPDATE mp3_drafts SET state='expired', lyrics=NULL, file_id='', track='', notice=NULL
     WHERE chat=? AND state IN ('staged','ready') AND created<=?`, chat, now() - DAY);
   const id = crypto.randomUUID().replaceAll('-', '');
   const created = now();
@@ -219,6 +256,28 @@ async function stage(env, chat, viewer, message, file, kind) {
   id, 'TT-' + id.slice(0, 8).toUpperCase(), chat, viewer.twitch, message.message_id, file.file_id,
   kind, String(title).slice(0, 500), created, created - DAY);
   if (!result.meta.changes) return send(env, chat, 'Бот не смог принять MP3. Попробуй ещё раз позже.', [menu]);
+  await sendPending(env, chat);
+}
+
+async function stageLink(env, chat, viewer, message, url) {
+  if (message.date <= now() - DAY) return;
+  if (url.length > 2048 || /\s/.test(url) || !linkPattern.test(url) || !validTrackUrl(url)) {
+    return send(env, chat, 'Пришли одну прямую HTTPS-ссылку на трек из YouTube, SoundCloud, Яндекс Музыки, Spotify или VK. Плейлисты не принимаются.', [menu]);
+  }
+  url = canonicalOrderUrl(url);
+  if (await one(env.DB, 'SELECT 1 FROM mp3_drafts WHERE chat=? AND message=?', chat, message.message_id)) return sendPending(env, chat);
+  if (await pending(env.DB, chat)) return send(env, chat, 'У тебя уже есть заявка. Продолжи через /pending.', [menu]);
+  await run(env.DB, `UPDATE mp3_drafts SET state='expired', lyrics=NULL, file_id='', track='', notice=NULL
+    WHERE chat=? AND state IN ('staged','ready') AND created<=?`, chat, now() - DAY);
+  const id = crypto.randomUUID().replaceAll('-', '');
+  const created = now();
+  const result = await run(env.DB, `INSERT OR IGNORE INTO mp3_drafts
+    (id,code,chat,twitch,message,file_id,kind,title,created,state,lyrics,track)
+    SELECT ?,?,?,?,?,?,'link','Ссылка на трек',?,'ready','',? WHERE
+    (SELECT COUNT(*) FROM mp3_drafts WHERE state='claimed' OR (state IN ('staged','ready') AND created>?))<100`,
+    id, 'TT-' + id.slice(0, 8).toUpperCase(), chat, viewer.twitch, message.message_id, '', created,
+    url, created - DAY);
+  if (!result.meta.changes) return send(env, chat, 'Бот не смог принять ссылку. Попробуй позже.', [menu]);
   await sendPending(env, chat);
 }
 
@@ -249,6 +308,29 @@ async function showStats(env, chat, viewer, mode) {
   await send(env, chat, text, [menu]);
 }
 
+async function showPublicQueue(env, chat, page = 0) {
+  const row = await one(env.DB, 'SELECT total, entries, updated FROM public_queue WHERE id=1');
+  if (!row) return send(env, chat, 'Общая очередь пока недоступна: TwitchTune ещё не прислал снимок.', [menu]);
+  const entries = JSON.parse(row.entries);
+  const age = now() - row.updated;
+  const pageSize = 5;
+  const lines = [(age > 180 ? 'Последние данные. TwitchTune офлайн. ' : '') + '🎵 В очереди: ' + row.total + ' треков.'];
+  if (!entries.length) lines.push(row.total ? 'Названия и ссылки пока не опубликованы.' : 'Сейчас очередь пуста.');
+  for (const [index, entry] of entries.slice(page * pageSize, (page + 1) * pageSize).entries()) {
+    const title = entry.title.replace(/[<>\[\]]/g, '');
+    lines.push((page * pageSize + index + 1) + '. ' + (entry.kind === 'mp3'
+      ? 'MP3 из Telegram' : title + (entry.private ? ' · ссылка скрыта' : '\n' + entry.url)));
+  }
+  if (entries.length < row.total) lines.push('Показано ' + Math.min((page + 1) * pageSize, entries.length) + ' из ' + row.total + '.');
+  const controls = [];
+  if (page > 0) controls.push({ text: '← Назад', callback_data: 'queue:' + (page - 1) });
+  if ((page + 1) * pageSize < entries.length) controls.push({ text: 'Дальше →', callback_data: 'queue:' + (page + 1) });
+  const buttons = [];
+  if (controls.length) buttons.push(controls);
+  buttons.push(menu);
+  await send(env, chat, lines.join('\n'), buttons);
+}
+
 async function unlink(env, chat, viewer, action) {
   if (action === 'unlink') {
     const nonce = crypto.randomUUID().replaceAll('-', '');
@@ -262,7 +344,7 @@ async function unlink(env, chat, viewer, action) {
     return send(env, chat, 'Подтверждение устарело. Открой /unlink снова.', [menu]);
   }
   await env.DB.batch([
-    env.DB.prepare(`UPDATE mp3_drafts SET state='cancelled', lyrics=NULL, file_id='', notice=NULL
+    env.DB.prepare(`UPDATE mp3_drafts SET state='cancelled', lyrics=NULL, file_id='', track='', notice=NULL
       WHERE chat=? AND state IN ('staged','ready')`).bind(chat),
     env.DB.prepare('DELETE FROM viewer_stats WHERE twitch=?').bind(viewer.twitch),
     env.DB.prepare('DELETE FROM viewer_accounts WHERE chat=?').bind(chat),
@@ -289,11 +371,14 @@ export async function handleUpdate(env, update) {
     return send(env, chat, commands.map(([name, desc]) => '/' + name + ' — ' + desc).join('\n')
       + '\n\nВойди через Twitch, пришли MP3 и текст, затем вставь код в указанную награду.', [menu]);
   }
+  if (action === 'queue' || /^queue:\d+$/.test(action)) {
+    return showPublicQueue(env, chat, action === 'queue' ? 0 : Math.min(19, Number(action.slice(6))));
+  }
   const viewer = await account(env.DB, chat);
   if (action === 'login') return finishLogin(env, chat, viewer);
   if (!viewer || ['start', 'menu'].includes(action)) return sendMenu(env, chat, viewer);
   if (action === 'pending') return sendPending(env, chat);
-  if (action === 'profile' || action === 'queue') return showStats(env, chat, viewer, action);
+  if (action === 'profile' || action === 'myqueue') return showStats(env, chat, viewer, action === 'myqueue' ? 'queue' : action);
   if (action === 'unlink' || action.startsWith('unlink:')) return unlink(env, chat, viewer, action);
   if (action === 'streamer') {
     const cfg = await settings(env.DB);
@@ -302,10 +387,11 @@ export async function handleUpdate(env, update) {
       : 'Статус стримера доступен владельцу подключённого Twitch-канала.', [menu]);
   }
   if (action === 'cancel') {
-    const result = await run(env.DB, `UPDATE mp3_drafts SET state='cancelled', lyrics=NULL, file_id='', notice=NULL
+    const result = await run(env.DB, `UPDATE mp3_drafts SET state='cancelled', lyrics=NULL, file_id='', track='', notice=NULL
       WHERE chat=? AND state IN ('staged','ready') AND created>?`, chat, now() - DAY);
     return send(env, chat, result.meta.changes ? 'Подготовка MP3 отменена.' : 'Нет черновика MP3 для отмены.', [menu]);
   }
+  if (!callback && text && !command && linkPattern.test(text)) return stageLink(env, chat, viewer, message, text);
   const file = message.audio ?? message.document;
   if (!callback && file?.file_id) {
     if (!/\.mp3$/i.test(file.file_name ?? '') && !['audio/mpeg', 'audio/mp3'].includes(file.mime_type)) {

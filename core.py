@@ -299,6 +299,57 @@ class QueueStore:
                 raise ValueError('Неизвестный раздел очереди.')
             return [dict(r) for r in self.db.execute(sql)]
 
+    def public_queue_snapshot(self, limit=100):
+        """Return public titles/links separately from the full active queue count."""
+        with self.lock:
+            rows = self.db.execute("""SELECT title, url, source, status, position FROM queue
+                WHERE in_queue=1 AND status NOT IN ('Прослушано','Пропущено')
+                ORDER BY position""").fetchall()
+        entries = []
+        for row in rows:
+            if len(entries) >= limit:
+                break
+            kind = 'mp3' if row['source'] in ('Telegram', 'MP3') else 'link'
+            title = 'MP3 из Telegram' if kind == 'mp3' else str(row['title'] or '')
+            title = re.sub(r'https?://\S+', '', title, flags=re.I)
+            title = re.sub(r'([A-Za-z]:\\|/)[^\s]+', '', title)
+            title = re.sub(r'[\U00010000-\U0010ffff]', '', title).strip()[:80] or 'Без названия'
+            url = ''
+            try:
+                candidate, source = parse_link(row['url'])
+                parsed = urlparse(candidate)
+                # Publish only canonical, public track permalinks. Query-bearing
+                # providers can carry private tokens, so keep those links hidden.
+                if parsed.scheme != 'https' or parsed.fragment or parsed.port not in (None, 443) or any(c.isspace() for c in candidate):
+                    pass
+                elif source == 'YouTube' and parsed.path == '/watch':
+                    from urllib.parse import parse_qs, urlencode
+                    video_id = parse_qs(parsed.query).get('v', [''])[0]
+                    if re.fullmatch(r'[A-Za-z0-9_-]{11}', video_id):
+                        url = 'https://www.youtube.com/watch?' + urlencode({'v': video_id})
+                elif source == 'YouTube' and parsed.hostname in ('youtu.be', 'www.youtu.be'):
+                    video_id = parsed.path.strip('/')
+                    if re.fullmatch(r'[A-Za-z0-9_-]{11}', video_id):
+                        url = 'https://youtu.be/' + video_id
+                elif source == 'YouTube' and re.fullmatch(r'/(?:shorts|live)/[A-Za-z0-9_-]{11}/?', parsed.path) and not parsed.query:
+                    video_id = parsed.path.strip('/').split('/')[-1]
+                    url = 'https://youtu.be/' + video_id
+                elif source == 'Spotify' and re.fullmatch(r'/(?:intl-[a-z]+/)?track/[A-Za-z0-9]+/?', parsed.path) and not parsed.query:
+                    url = 'https://open.spotify.com' + parsed.path
+                elif source == 'Яндекс Музыка' and re.fullmatch(r'/(?:album/\d+/)?track/\d+/?', parsed.path) and not parsed.query:
+                    url = 'https://' + (parsed.hostname or '').lower() + parsed.path
+                elif source == 'SoundCloud' and parsed.hostname in ('soundcloud.com', 'm.soundcloud.com') and not parsed.query and re.fullmatch(r'/[A-Za-z0-9_-]+/[A-Za-z0-9_-]+/?', parsed.path):
+                    url = 'https://soundcloud.com' + parsed.path
+                elif source == 'VK' and re.fullmatch(r'/audio-?\d+_\d+/?', parsed.path) and not parsed.query:
+                    url = 'https://vk.com' + parsed.path
+                if len(url) > 500 or not url.isascii():
+                    url = ''
+            except (TypeError, ValueError):
+                pass
+            entries.append({'title': title, 'url': url, 'private': not bool(url),
+                            'kind': kind})
+        return {'total': len(rows), 'entries': entries}
+
     def get(self, ident):
         with self.lock:
             r = self.db.execute('SELECT * FROM queue WHERE id=?', (ident,)).fetchone()

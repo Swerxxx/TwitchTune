@@ -31,6 +31,25 @@ class CoreTests(unittest.TestCase):
             other.db.close()
             s.db.close()
 
+    def test_public_queue_snapshot_counts_private_tracks_but_hides_private_links(self):
+        store = QueueStore(':memory:')
+        public = store.add('https://youtu.be/AbCdEf12345?si=tracking-secret', 'viewer')
+        private = store.add('https://soundcloud.com/artist/track?secret_token=private', 'viewer')
+        mp3 = store.add('в тг', 'viewer')
+        store.update(mp3, title='private-viewer-attachment.mp3')
+        snapshot = store.public_queue_snapshot()
+        self.assertEqual(snapshot['total'], 3)
+        self.assertEqual([entry['kind'] for entry in snapshot['entries']], ['link', 'link', 'mp3'])
+        self.assertEqual(snapshot['entries'][0]['url'], 'https://youtu.be/AbCdEf12345')
+        self.assertTrue(snapshot['entries'][1]['private'])
+        self.assertNotIn('secret', str(snapshot))
+        self.assertTrue(snapshot['entries'][2]['private'])
+        self.assertEqual(snapshot['entries'][2]['title'], 'MP3 из Telegram')
+        self.assertNotIn('private-viewer-attachment', str(snapshot))
+        store.update(public, status='Пропущено')
+        self.assertEqual(store.public_queue_snapshot()['total'], 2)
+        store.db.close()
+
 class ProfileTests(unittest.TestCase):
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory()

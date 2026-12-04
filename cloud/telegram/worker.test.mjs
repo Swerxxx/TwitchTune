@@ -10,6 +10,7 @@ const mp3 = await readFile(new URL('../../tests/fixtures/silence-6s.mp3', import
 
 test('Telegram draft, Twitch identity, desktop validation and single-use redemption', async t => {
   const messages = [];
+  let telegramFileLookups = 0;
   const modules = await Promise.all(['worker.mjs', 'bot.mjs', 'store.mjs'].map(async name => {
     const url = new URL('./' + name, import.meta.url);
     return { type: 'ESModule', path: fileURLToPath(url), contents: await readFile(url, 'utf8') };
@@ -41,6 +42,7 @@ test('Telegram draft, Twitch identity, desktop validation and single-use redempt
         if (method === 'file_0.mp3') return new Response(mp3);
         if (method === 'sendMessage') messages.push(await request.json());
         if (method === 'getFile') {
+          telegramFileLookups += 1;
           return Response.json({ ok: true, result: { file_path: 'documents/file_0.mp3', file_size: mp3.length } });
         }
         if (['sendMessage', 'answerCallbackQuery'].includes(method)) return Response.json({ ok: true });
@@ -73,6 +75,7 @@ test('Telegram draft, Twitch identity, desktop validation and single-use redempt
     callback_query: { id: String(update_id), from, message: { chat }, data },
   });
   const configuration = { client_id: 'mock', owner: '3030',
+    link_orders: true,
     rewards: [{ id: 'small', title: 'Короткий трек', limit: 10 }, { id: 'big', title: 'Длинный трек', limit: 20 }],
   };
 
@@ -129,8 +132,45 @@ test('Telegram draft, Twitch identity, desktop validation and single-use redempt
     queue: { positions: [1], waiting: 1, playing: false, awaiting: false },
     profile: { total: 1, rated: 1, average: 55 },
   }] })).status, 200);
+  const queueSnapshot = { total: 3, entries: [
+    { title: 'Public track', url: 'https://music.yandex.ru/album/1/track/2', private: false, kind: 'link' },
+    { title: 'Telegram MP3', url: '', private: true, kind: 'mp3' },
+    { title: 'Private link', url: '', private: true, kind: 'link' },
+  ] };
+  const longQueue = { total: 12, entries: [...queueSnapshot.entries,
+    ...Array.from({ length: 9 }, (_, i) => ({ title: 'Track ' + (i + 4), url: '', private: true, kind: 'link' }))] };
+  assert.equal((await desktop('queue', longQueue)).status, 200);
+  assert.equal((await desktop('queue', { ...queueSnapshot, entries: [{ ...queueSnapshot.entries[0], url: 'https://evil.example/song' }] })).status, 400);
   assert.equal((await message(6, { text: '/queue' })).status, 200);
+  assert.ok(messages.some(item => item.text.includes('В очереди: 12 треков') && item.text.includes('MP3 из Telegram')));
+  assert.ok(messages.at(-1).reply_markup.inline_keyboard.flat().some(button => button.callback_data === 'queue:1'));
+  await db.prepare('UPDATE public_queue SET updated=? WHERE id=1').bind(Math.floor(Date.now() / 1000) - 181).run();
+  assert.equal((await callback(7, 'queue:1')).status, 200);
+  assert.match(messages.at(-1).text, /Последние данные\. TwitchTune офлайн/);
+  assert.match(messages.at(-1).text, /Track 6/);
+  assert.equal((await message(8, { text: '/myqueue' })).status, 200);
   assert.ok(messages.some(item => item.text.includes('1 из 1')));
-  assert.equal((await message(7, { text: '/profile' })).status, 200);
+  assert.equal((await message(9, { text: '/profile' })).status, 200);
   assert.ok(messages.some(item => item.text.includes('55.00/66')));
+
+  const url = 'https://music.yandex.ru/album/1/track/2';
+  assert.equal((await message(10, { text: url })).status, 200);
+  assert.match(messages.at(-1).text, /Ссылка на трек/);
+  const linkCode = messages.at(-1).text.match(/TT-[A-F0-9]{8}/)[0];
+  const linkClaim = { code: linkCode, twitch: '2020', reward: 'small', redemption: 'link-reward' };
+  assert.equal((await desktop('claim', { ...linkClaim, twitch: '3030' })).status, 422);
+  assert.equal((await desktop('claim', { ...linkClaim, reward: 'invalid' })).status, 422);
+  const linkOrder = await (await desktop('claim', linkClaim)).json();
+  assert.equal(linkOrder.order.kind, 'link');
+  assert.equal(linkOrder.order.url, url);
+  assert.deepEqual(await (await desktop('claim', linkClaim)).json(), linkOrder);
+  assert.equal((await desktop('claim', { ...linkClaim, redemption: 'link-reward-2' })).status, 422);
+  const fileLookupsBeforeLink = telegramFileLookups;
+  assert.equal((await dispatch('/v1/drafts/' + linkOrder.order.id + '/file', { headers: syncKey })).status, 404);
+  assert.equal(telegramFileLookups, fileLookupsBeforeLink);
+  assert.equal((await desktop('drafts/' + linkOrder.order.id + '/finish', { redemption: 'link-reward', state: 'accepted' })).status, 200);
+  assert.equal((await db.prepare('SELECT track FROM mp3_drafts WHERE id=?').bind(linkOrder.order.id).first()).track, '');
+  assert.equal((await message(11, { text: 'https://youtube.com/playlist?list=private' })).status, 200);
+  assert.match(messages.at(-1).text, /Плейлисты не принимаются/);
+  assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM mp3_drafts WHERE kind='link'").first().then(row => row.n), 1);
 });
