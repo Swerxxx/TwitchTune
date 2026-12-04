@@ -856,6 +856,9 @@ class AppTests(unittest.TestCase):
         from ratings import details, review_mode, summary
 
         ident = self.ready()
+        legacy_scores = dict.fromkeys(('melody', 'groove', 'drums', 'bass', 'arrangement', 'mix'), 6)
+        self.window.store.rate_criteria(ident, legacy_scores, False, mode='beat')
+        self.window.refresh()
         self.window.list.setCurrentRow(0)
         self.window.criterion_sliders['beat'].setValue(5)
         self.window.review_mode_buttons['beat'].click()
@@ -877,6 +880,51 @@ class AppTests(unittest.TestCase):
         self.window.load_rating()
         self.assertEqual(self.window.rating_mode, 'beat')
         self.assertEqual(self.window.beat_sliders['melody'].score(), 6)
+
+    def test_combined_rating_refresh_and_switch_preserve_shared_scores(self):
+        from ratings import details, review_mode
+
+        ident = self.ready()
+        self.window.list.setCurrentRow(0)
+        for key in ('text', 'flow', 'vibe', 'mix'):
+            self.window.criterion_sliders[key].setValue(4)
+        self.window.review_mode_buttons['combined'].click()
+        for key in ('melody', 'groove', 'drums', 'bass', 'arrangement'):
+            self.window.combined_sliders[key].setValue(5)
+        self.window.refresh()
+        self.assertEqual(self.window.rating_mode, 'combined')
+        self.assertEqual(self.window.combined_sliders['flow'].score(), 4)
+        self.window.review_mode_buttons['track'].click()
+        self.assertEqual(self.window.criterion_sliders['flow'].score(), 4)
+        self.window.criterion_sliders['flow'].setValue(6)
+        self.window.review_mode_buttons['combined'].click()
+        self.assertEqual(self.window.combined_sliders['flow'].score(), 6)
+        for slider in self.window.combined_sliders.values():
+            slider.setValue(6)
+        self.window.combined_sliders['text'].setValue(4)
+        self.window.text_rating_enabled.setChecked(False)
+        self.window.refresh()
+        self.assertFalse(self.window.text_rating_enabled.isChecked())
+        self.assertEqual(self.window.rating_total.text(), '66 / 66')
+        self.window.save_rating()
+        review = details(self.window.store.get(ident))
+        self.assertEqual(review_mode(review), 'combined')
+        self.assertFalse(review['text_enabled'])
+        self.assertEqual(review['scores']['text'], 4)
+        self.window.load_rating()
+        self.assertEqual(self.window.combined_sliders['text'].score(), 4)
+        self.assertEqual(self.window.combined_sliders['melody'].score(), 6)
+
+    def test_shared_scores_survive_legacy_beat_mode_switches(self):
+        ident = self.ready()
+        self.window.store.rate_criteria(ident, dict.fromkeys(('melody', 'groove', 'drums', 'bass', 'arrangement', 'mix'), 5), False, mode='beat')
+        self.window.refresh()
+        self.window.review_mode_buttons['combined'].click()
+        self.window.combined_sliders['flow'].setValue(6)
+        self.window.review_mode_buttons['beat'].click()
+        self.window.review_mode_buttons['track'].click()
+        self.window.review_mode_buttons['combined'].click()
+        self.assertEqual(self.window.combined_sliders['flow'].score(), 6)
 
     def test_without_text_reaches_66_and_restores_excluded_score(self):
         ident = self.ready()

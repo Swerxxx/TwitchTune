@@ -7,9 +7,12 @@ CRITERIA = (('text', 'Текст'), ('beat', 'Бит'), ('flow', 'Флоу'),
 
 BEAT_CRITERIA = (('melody', 'Мелодия'), ('groove', 'Грув'), ('drums', 'Ударные'),
                  ('bass', 'Бас'), ('arrangement', 'Аранжировка'), ('mix', 'Сведение / мастеринг'))
+COMBINED_CRITERIA = (('text', 'Текст'), ('flow', 'Флоу'), ('vibe', 'Вайб'),
+                     ('melody', 'Мелодия'), ('groove', 'Грув'), ('drums', 'Ударные'),
+                     ('bass', 'Бас'), ('arrangement', 'Аранжировка'), ('mix', 'Сведение / мастеринг'))
 
 CRITERION_MAX = 6
-REVIEW_MAXIMUMS = {1: CRITERION_MAX, 2: 10, 3: CRITERION_MAX}
+REVIEW_MAXIMUMS = {1: CRITERION_MAX, 2: 10, 3: CRITERION_MAX, 4: CRITERION_MAX}
 
 
 def review_criteria(mode):
@@ -17,6 +20,8 @@ def review_criteria(mode):
         return CRITERIA
     if mode == 'beat':
         return BEAT_CRITERIA
+    if mode == 'combined':
+        return COMBINED_CRITERIA
     raise ValueError('Неизвестный режим оценки.')
 
 
@@ -37,7 +42,7 @@ def details(row):
     try:
         value = json.loads(row.get('rating_details') or '{}')
         maximum = REVIEW_MAXIMUMS[value['version']]
-        mode = 'beat' if value['version'] == 3 else 'track'
+        mode = {3: 'beat', 4: 'combined'}.get(value['version'], 'track')
         calculate(value['scores'], value['text_enabled'], maximum=maximum, mode=mode)
         return value
     except (ValueError, TypeError, KeyError, AttributeError):
@@ -60,7 +65,7 @@ def slider_scores(review):
 
 
 def review_mode(review):
-    return 'beat' if review and review['version'] == 3 else 'track'
+    return {3: 'beat', 4: 'combined'}.get(review['version'], 'track') if review else 'track'
 
 
 def scores_for_save(row, scores, text_enabled, mode='track'):

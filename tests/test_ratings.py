@@ -8,10 +8,39 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from core import QueueStore
-from ratings import CRITERIA, calculate, details, score_label, summary
+from ratings import CRITERIA, BEAT_CRITERIA, COMBINED_CRITERIA, calculate, details, score_label, summary
 
 
 class RatingsTests(unittest.TestCase):
+    def test_combined_review_mixed_scores_optional_text_and_profile_count(self):
+        store = QueueStore(':memory:')
+        self.addCleanup(store.db.close)
+        ident = store.add('https://youtu.be/combined', 'viewer')
+        scores = dict.fromkeys((key for key, _ in COMBINED_CRITERIA), 4)
+        scores.update(text=None, melody=6, drums=1)
+        self.assertEqual(store.rate_criteria(ident, scores, False, mode='combined'), calculate(scores, False, mode='combined'))
+        row = store.get(ident)
+        self.assertEqual(details(row)['version'], 4)
+        self.assertEqual(details(row)['scores'], scores)
+        self.assertEqual(store.profiles()[0]['rated'], 1)
+        store.db.close()
+
+    def test_combined_requires_all_included_criteria_and_round_trips(self):
+        store = QueueStore(':memory:')
+        self.addCleanup(store.db.close)
+        ident = store.add('https://youtu.be/combined-missing', 'viewer')
+        required = {key: 6 for key, _ in COMBINED_CRITERIA if key != 'text'}
+        required.pop('melody')
+        with self.assertRaises(ValueError):
+            store.rate_criteria(ident, required, False, mode='combined')
+        required['melody'] = 6
+        required['text'] = None
+        store.rate_criteria(ident, required, False, mode='combined')
+        row = store.get(ident)
+        self.assertEqual(details(row)['version'], 4)
+        self.assertFalse(details(row)['text_enabled'])
+        self.assertEqual(details(row)['scores']['text'], None)
+
     def test_common_average_counts_only_rated_requests_and_recalculates_after_deletion(self):
         store=QueueStore(':memory:')
         try:

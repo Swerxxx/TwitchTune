@@ -2,7 +2,7 @@ import sys
 import os
 import sqlite3
 from limits import MAX_TRACK_SECONDS
-from ratings import (CRITERIA, BEAT_CRITERIA, CRITERION_MAX, calculate, details, rating_out_of_66, review_mode,
+from ratings import (CRITERIA, BEAT_CRITERIA, COMBINED_CRITERIA, CRITERION_MAX, calculate, details, rating_out_of_66, review_mode,
                      score_label, scores_for_save, slider_scores, summary as rating_summary)
 import traceback
 from threading import Event
@@ -577,24 +577,28 @@ class Main(QMainWindow):
         self.deck = DeckDisplay()
         right.addWidget(self.deck)
         review = self.review_panel = self.panel()
-        review.setFixedWidth(264)
+        review.setFixedWidth(292)
         review_lay = QVBoxLayout(review)
         review_lay.setContentsMargins(14, 15, 14, 15)
-        review_lay.setSpacing(4)
+        review_lay.setSpacing(3)
         review_header = QHBoxLayout()
         review_header.setSpacing(4)
-        review_header.addWidget(self.label('ОЦЕНКА', 'section'), 1)
+        review_header.addWidget(self.label('ОЦЕНКА', 'section'))
+        review_lay.addLayout(review_header)
+        mode_row = QHBoxLayout()
+        mode_row.setSpacing(4)
         self.review_modes = QButtonGroup(review)
         self.review_mode_buttons = {}
         self.rating_mode = 'track'
-        for mode, caption in (('track', 'Трек'), ('beat', 'Бит')):
-            button = self.button(caption, lambda _, value=mode: self.set_rating_mode(value), review_header)
+        for mode, caption in (('track', 'Только трек'), ('combined', 'Трек и бит'), ('beat', 'Бит')):
+            button = self.button(caption, lambda _, value=mode: self.set_rating_mode(value), mode_row)
             button.setObjectName('reviewMode')
             button.setCheckable(True)
             button.setChecked(mode == 'track')
+            button.setVisible(mode != 'beat')
             self.review_modes.addButton(button)
             self.review_mode_buttons[mode] = button
-        review_lay.addLayout(review_header)
+        review_lay.addLayout(mode_row)
         self.rating_target = self.label('Выбери заявку в очереди', 'muted')
         self.rating_target.setWordWrap(True)
         self.rating_target.setMaximumHeight(45)
@@ -606,6 +610,12 @@ class Main(QMainWindow):
         self.rating_pages = QStackedWidget()
         self.criterion_sliders, self.criterion_values = self.add_rating_page(CRITERIA)
         self.beat_sliders, self.beat_values = self.add_rating_page(BEAT_CRITERIA)
+        self.combined_sliders, self.combined_values = self.add_rating_page(COMBINED_CRITERIA)
+        for key in ('text', 'flow', 'vibe', 'mix'):
+            self.criterion_sliders[key].scoreChanged.connect(
+                lambda key=key: self.combined_sliders[key].restore_score(self.criterion_sliders[key].score()))
+            self.combined_sliders[key].scoreChanged.connect(
+                lambda key=key: self.criterion_sliders[key].restore_score(self.combined_sliders[key].score()))
         review_lay.addWidget(self.rating_pages)
         self.rating_total = self.label('— / 66', 'section')
         self.rating_total.setStyleSheet('font-size: 26px; font-weight: bold;')
@@ -979,10 +989,15 @@ class Main(QMainWindow):
         scale.addStretch()
         scale.addWidget(self.label(str(CRITERION_MAX), 'micro'))
         criteria_grid.addLayout(scale, 0, 1)
-        for index, (key, caption) in enumerate(criteria, 1):
+        row = 1
+        for key, caption in criteria:
+            if criteria is COMBINED_CRITERIA and key in ('text', 'melody'):
+                heading = self.label('ТРЕК' if key == 'text' else 'БИТ', 'micro')
+                criteria_grid.addWidget(heading, row, 0, 1, 3)
+                row += 1
             label = self.label('Сведение' if key == 'mix' else caption, 'muted')
             label.setToolTip(caption)
-            label.setFixedWidth(83)
+            label.setFixedWidth(88)
             slider = RatingSlider(caption)
             slider.setMinimumWidth(84)
             slider.setFixedHeight(19)
@@ -992,30 +1007,38 @@ class Main(QMainWindow):
             value.setFixedWidth(24)
             sliders[key] = slider
             values[key] = value
-            criteria_grid.addWidget(label, index, 0)
-            criteria_grid.addWidget(slider, index, 1)
-            criteria_grid.addWidget(value, index, 2)
+            criteria_grid.addWidget(label, row, 0)
+            criteria_grid.addWidget(slider, row, 1)
+            criteria_grid.addWidget(value, row, 2)
+            row += 1
         self.rating_pages.addWidget(panel)
         return sliders, values
 
     def set_rating_mode(self, mode):
         self.rating_mode = mode
         self.review_mode_buttons[mode].setChecked(True)
-        self.rating_pages.setCurrentIndex(int(mode == 'beat'))
-        self.text_rating_enabled.setVisible(mode == 'track')
-        self.comment.setPlaceholderText('Комментарий к биту…' if mode == 'beat' else 'Комментарий к треку…')
+        self.rating_pages.setCurrentIndex({'track': 0, 'beat': 1, 'combined': 2}[mode])
+        self.text_rating_enabled.setVisible(mode != 'beat')
+        self.comment.setPlaceholderText('Комментарий к треку и биту…' if mode == 'combined' else ('Комментарий к биту…' if mode == 'beat' else 'Комментарий к треку…'))
         self.update_rating_total()
 
     def rating_draft(self):
         return ({key: slider.score() for key, slider in self.criterion_sliders.items()},
                 {key: slider.score() for key, slider in self.beat_sliders.items()},
-                self.text_rating_enabled.isChecked(), self.comment.text(), self.rating_mode)
+                self.text_rating_enabled.isChecked(), self.comment.text(), self.rating_mode,
+                {key: slider.score() for key, slider in self.combined_sliders.items()})
 
     def restore_rating_draft(self, draft):
-        track, beat, enabled, comment, mode = draft
-        for sliders, scores in ((self.criterion_sliders, track), (self.beat_sliders, beat)):
+        track, beat, enabled, comment, mode, *combined = draft
+        for sliders, scores in ((self.criterion_sliders, track), (self.beat_sliders, beat),
+                                (self.combined_sliders, combined[0] if combined else {})):
             for key, slider in sliders.items():
                 slider.restore_score(scores.get(key))
+        if mode in ('track', 'combined'):
+            source = track if mode == 'track' else (combined[0] if combined else {})
+            for key in ('text', 'flow', 'vibe', 'mix'):
+                self.criterion_sliders[key].restore_score(source.get(key))
+                self.combined_sliders[key].restore_score(source.get(key))
         self.text_rating_enabled.setChecked(enabled)
         self.comment.setText(comment)
         self.set_rating_mode(mode)
@@ -1023,10 +1046,11 @@ class Main(QMainWindow):
     def update_rating_total(self, *_):
         if not hasattr(self, 'rating_hint'):
             return
-        track, beat, text_enabled, _, mode = self.rating_draft()
+        track, beat, text_enabled, _, mode, combined = self.rating_draft()
         row = self.selected()
         for scores, sliders, labels in ((track, self.criterion_sliders, self.criterion_values),
-                                         (beat, self.beat_sliders, self.beat_values)):
+                                         (beat, self.beat_sliders, self.beat_values),
+                                         (combined, self.combined_sliders, self.combined_values)):
             for key, slider in sliders.items():
                 active = bool(row) and (key != 'text' or text_enabled)
                 slider.setEnabled(active)
@@ -1034,7 +1058,7 @@ class Main(QMainWindow):
         for button in self.review_mode_buttons.values():
             button.setEnabled(bool(row))
         self.text_rating_enabled.setEnabled(bool(row))
-        scores, enabled = (beat, False) if mode == 'beat' else (track, text_enabled)
+        scores, enabled = (beat, False) if mode == 'beat' else ((combined, text_enabled) if mode == 'combined' else (track, text_enabled))
         try:
             values, maximum = scores_for_save(row, scores, enabled, mode)
             total = calculate(values, enabled, maximum=maximum, mode=mode)
@@ -2479,17 +2503,24 @@ class Main(QMainWindow):
         value = details(row) if row else None
         mode = review_mode(value)
         scores = slider_scores(value)
-        enabled = value['text_enabled'] if value and mode == 'track' else not row or row.get('submitted_lyrics') != ''
-        self.restore_rating_draft((scores if mode == 'track' else {}, scores if mode == 'beat' else {},
-                                   enabled, row['comment'] if row else '', mode))
+        legacy_beat = bool(value and mode == 'beat')
+        self.review_mode_buttons['beat'].setVisible(legacy_beat)
+        if value and mode in ('track', 'combined'):
+            enabled = value['text_enabled']
+        else:
+            enabled = not row or row.get('submitted_lyrics') != ''
+        track = {key: scores[key] for key, _ in CRITERIA if key in scores} if mode == 'track' else {}
+        combined = scores if mode == 'combined' else {}
+        beat = scores if mode == 'beat' else {}
+        self.restore_rating_draft((track, beat, enabled, row['comment'] if row else '', mode, combined))
 
     def save_rating(self):
         row = self.selected()
         if not row:
             return
         try:
-            track, beat, text_enabled, comment, mode = self.rating_draft()
-            scores, enabled = (beat, False) if mode == 'beat' else (track, text_enabled)
+            track, beat, text_enabled, comment, mode, combined = self.rating_draft()
+            scores, enabled = (beat, False) if mode == 'beat' else ((combined, text_enabled) if mode == 'combined' else (track, text_enabled))
             scores, maximum = scores_for_save(row, scores, enabled, mode)
             total = self.store.rate_criteria(row['id'], scores, enabled, comment, maximum=maximum, mode=mode)
         except ValueError as exc:

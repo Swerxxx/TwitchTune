@@ -475,11 +475,15 @@ class QueueStore:
             raise ValueError('Комментарий: максимум 2000 символов.')
         # Store only known criteria; an excluded text score is optional.
         clean = {key: scores.get(key) for key, _ in review_criteria(mode)}
-        if mode == 'track' and not text_enabled and (type(clean['text']) is not int or not 1 <= clean['text'] <= maximum):
+        if mode in ('track', 'combined') and not text_enabled and (type(clean['text']) is not int or not 1 <= clean['text'] <= maximum):
             clean['text'] = None
         version = 1 if maximum == CRITERION_MAX else 2
         if mode == 'beat':
             version = 3
+        elif mode == 'combined':
+            if maximum != CRITERION_MAX:
+                raise ValueError('Оценка проводится по шкале от 1 до 6.')
+            version = 4
         payload = json.dumps({'version': version, 'text_enabled': text_enabled, 'scores': clean})
         with self.lock:
             row=self.get(ident)
