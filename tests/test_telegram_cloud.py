@@ -82,6 +82,18 @@ class CloudTelegramTests(unittest.TestCase):
         self.assertIsNone(self.store.get_redemption('redemption'))
         self.assertEqual(self.finishes[0]['state'], 'cancelled')
 
+    def test_link_claim_enters_normal_queue_with_reward_duration_limit(self):
+        order = self.order | {'kind': 'link', 'url': 'https://music.yandex.ru/album/12/track/34'}
+        reward = {'id': 'reward', 'limit': 420, 'title': 'До 7 минут'}
+        ident = self.bot.add_order(self.event | {'redemption': 'link-redemption', 'priority': True,
+                                               'viewer': 'Viewer', 'login': 'viewer'}, reward, order)
+        row = self.store.get(ident)
+        self.assertEqual(row['url'], order['url'])
+        self.assertEqual(row['source'], 'Яндекс Музыка')
+        self.assertEqual(row['max_duration'], 420)
+        self.assertEqual(row['viewer_key'], 'twitch:20')
+        self.assertEqual(row['reward_id'], 'reward')
+
     def test_mp3_download_uses_direct_worker_connection_and_refuses_redirect(self):
         route = f'https://example.workers.dev/v1/drafts/{self.ident}/file'
         target = self.folder.parent / 'track.mp3'
