@@ -30,6 +30,9 @@ def telegram_request(text):
     """None means an ordinary URL request; empty string means TG without a code."""
     if re.search(r'https?://', text, re.I):
         return None
+    bare_code = re.fullmatch(r'\s*(TT-[A-F0-9]{8})\s*', text, re.I)
+    if bare_code:
+        return bare_code.group(1).upper()
     if not re.search(r'\bв\s+(?:тг|телег[еу]|телеграмм?е?|telegram|tg)\b', text, re.I):
         return None
     codes = re.findall(r'\bTT-[A-F0-9]{8}\b', text, re.I)
@@ -302,9 +305,11 @@ class QueueStore:
     def public_queue_snapshot(self, limit=100):
         """Return public titles/links separately from the full active queue count."""
         with self.lock:
-            rows = self.db.execute("""SELECT title, url, source, status, position FROM queue
-                WHERE in_queue=1 AND status NOT IN ('Прослушано','Пропущено')
-                ORDER BY position""").fetchall()
+            rows = self.db.execute("""SELECT q.title, q.url, q.source, q.status, q.position,
+                q.viewer_key, v.nickname, v.twitch_login FROM queue q
+                LEFT JOIN viewers v ON v.viewer_key=q.viewer_key
+                WHERE q.in_queue=1 AND q.status NOT IN ('Прослушано','Пропущено')
+                ORDER BY q.position""").fetchall()
         entries = []
         for row in rows:
             if len(entries) >= limit:
@@ -346,8 +351,18 @@ class QueueStore:
                     url = ''
             except (TypeError, ValueError):
                 pass
+            key = row['viewer_key'] or ''
+            login = (row['twitch_login'] or '').strip().lstrip('@').casefold()
+            # Only an established Twitch identity may have a public login. Never
+            # expose manual names, donation labels, or Telegram identity data.
+            suffix = key.split(':', 1)[1] if key.startswith('twitch:') else ''
+            if not key.startswith('twitch:'):
+                login = ''
+            elif login == suffix or not re.fullmatch(r'[a-z0-9_]{1,25}', login):
+                legacy = str(row['nickname'] or '').strip().lstrip('@').casefold()
+                login = legacy if legacy != suffix and re.fullmatch(r'(?=.*[a-z])[a-z0-9_]{1,25}', legacy) else ''
             entries.append({'title': title, 'url': url, 'private': not bool(url),
-                            'kind': kind})
+                            'kind': kind, 'nickname': login})
         return {'total': len(rows), 'entries': entries}
 
     def get(self, ident):

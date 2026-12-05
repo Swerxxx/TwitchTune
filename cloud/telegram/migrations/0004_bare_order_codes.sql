@@ -1,0 +1,1 @@
+ALTER TABLE bot_settings ADD COLUMN bare_order_codes INTEGER NOT NULL DEFAULT 0;

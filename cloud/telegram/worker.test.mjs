@@ -113,6 +113,8 @@ test('Telegram draft, Twitch identity, desktop validation and single-use redempt
   assert.equal((await desktop('drafts/' + id + '/validate', { duration: 6.03 })).status, 200);
   assert.equal((await message(5, { text: '/pending' })).status, 200);
   const pendingText = messages.find(item => item.text.includes('Короткий трек')).text;
+  assert.match(pendingText, /в тг TT-[A-F0-9]{8}/);
+  assert.match(pendingText, /TT-[A-F0-9]{8}/);
   const code = pendingText.match(/TT-[A-F0-9]{8}/)[0];
   const claim = { code, twitch: '2020', reward: 'small', redemption: 'reward-1' };
   assert.equal((await desktop('claim', { ...claim, twitch: '3030' })).status, 422);
@@ -133,8 +135,8 @@ test('Telegram draft, Twitch identity, desktop validation and single-use redempt
     profile: { total: 1, rated: 1, average: 55 },
   }] })).status, 200);
   const queueSnapshot = { total: 3, entries: [
-    { title: 'Public track', url: 'https://music.yandex.ru/album/1/track/2', private: false, kind: 'link' },
-    { title: 'Telegram MP3', url: '', private: true, kind: 'mp3' },
+    { title: 'Public track', url: 'https://music.yandex.ru/album/1/track/2', private: false, kind: 'link', nickname: 'coolviewer' },
+    { title: 'Telegram MP3', url: '', private: true, kind: 'mp3', nickname: 'mp3viewer' },
     { title: 'Private link', url: '', private: true, kind: 'link' },
   ] };
   const longQueue = { total: 12, entries: [...queueSnapshot.entries,
@@ -143,6 +145,8 @@ test('Telegram draft, Twitch identity, desktop validation and single-use redempt
   assert.equal((await desktop('queue', { ...queueSnapshot, entries: [{ ...queueSnapshot.entries[0], url: 'https://evil.example/song' }] })).status, 400);
   assert.equal((await message(6, { text: '/queue' })).status, 200);
   assert.ok(messages.some(item => item.text.includes('В очереди: 12 треков') && item.text.includes('MP3 из Telegram')));
+  assert.ok(messages.at(-1).text.includes('1. Public track · заказал coolviewer'));
+  assert.ok(messages.at(-1).text.includes('2. MP3 из Telegram · заказал mp3viewer'));
   assert.ok(messages.at(-1).reply_markup.inline_keyboard.flat().some(button => button.callback_data === 'queue:1'));
   await db.prepare('UPDATE public_queue SET updated=? WHERE id=1').bind(Math.floor(Date.now() / 1000) - 181).run();
   assert.equal((await callback(7, 'queue:1')).status, 200);
@@ -153,9 +157,11 @@ test('Telegram draft, Twitch identity, desktop validation and single-use redempt
   assert.equal((await message(9, { text: '/profile' })).status, 200);
   assert.ok(messages.some(item => item.text.includes('55.00/66')));
 
+  assert.equal((await desktop('sync', { ...configuration, bare_order_codes: true })).status, 200);
   const url = 'https://music.yandex.ru/album/1/track/2';
   assert.equal((await message(10, { text: url })).status, 200);
   assert.match(messages.at(-1).text, /Ссылка на трек/);
+  assert.match(messages.at(-1).text, /Достаточно кода/);
   const linkCode = messages.at(-1).text.match(/TT-[A-F0-9]{8}/)[0];
   const linkClaim = { code: linkCode, twitch: '2020', reward: 'small', redemption: 'link-reward' };
   assert.equal((await desktop('claim', { ...linkClaim, twitch: '3030' })).status, 422);

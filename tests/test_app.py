@@ -309,12 +309,13 @@ class AppTests(unittest.TestCase):
     def test_accepted_telegram_mp3_notifies_without_sending_it_to_downloader(self):
         client = SimpleNamespace(stop=Event(), accept_reward=Mock(side_effect=['track-id', None]))
         event = dict(id='mp3-notice', user_name='Viewer', user_id='42',
-                     user_input='в тг TT-12345678', reward={'id': 'track'})
+                     user_input='TT-12345678', reward={'id': 'track'})
         self.window.telegram_orders = client
         with patch.object(self.window.order_notifications, 'notify') as notify:
             self.window.redeem(event)
             self.window.redeem(event)
         notify.assert_called_once()
+        self.assertEqual(client.accept_reward.call_args.args[1], 'TT-12345678')
         self.assertEqual(self.window.down.submitted, [])
 
     def test_order_sound_copies_custom_file_and_plays_consecutive_alerts_separately(self):

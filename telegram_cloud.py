@@ -135,7 +135,8 @@ class CloudTelegram:
         client_id, owner, rewards = self.connection()
         options = None if rewards is None else [
             dict(id=ident, limit=limit, title=title[:300]) for ident, limit, title in rewards]
-        result = self.request('sync', dict(client_id=client_id, owner=owner, rewards=options, link_orders=True))
+        result = self.request('sync', dict(client_id=client_id, owner=owner, rewards=options,
+                                           link_orders=True, bare_order_codes=True))
         # Public snapshot carries only sanitized titles and allowlisted links; the
         # Worker stores it separately from per-viewer statistics.
         snapshot = self.store.public_queue_snapshot()

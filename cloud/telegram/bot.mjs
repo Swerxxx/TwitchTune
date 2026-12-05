@@ -233,8 +233,10 @@ async function sendPending(env, chat) {
   const names = rewards.map(reward => reward.title).join(' / ').slice(0, 2500);
   const linkNote = order.kind === 'link'
     ? '\nВыбери награду с подходящим лимитом: TwitchTune измерит реальную длительность при загрузке и отклонит более длинный трек.' : '';
-  await send(env, chat, order.title + '\n\nВыбери награду «' + names + '» и вставь в её поле:\n\nв тг '
-    + order.code + '\n\nКод действует 24 часа.' + linkNote, [menu]);
+  const prompt = cfg.bare_order_codes
+    ? 'Выбери награду «' + names + '» и вставь код в поле награды. Достаточно кода. Формат «в тг TT-…» тоже работает:\n\n'
+    : 'Выбери награду «' + names + '» и вставь в её поле:\n\nв тг ';
+  await send(env, chat, order.title + '\n\n' + prompt + order.code + '\n\nКод действует 24 часа.' + linkNote, [menu]);
 }
 
 async function stage(env, chat, viewer, message, file, kind) {
@@ -318,8 +320,10 @@ async function showPublicQueue(env, chat, page = 0) {
   if (!entries.length) lines.push(row.total ? 'Названия и ссылки пока не опубликованы.' : 'Сейчас очередь пуста.');
   for (const [index, entry] of entries.slice(page * pageSize, (page + 1) * pageSize).entries()) {
     const title = entry.title.replace(/[<>\[\]]/g, '');
-    lines.push((page * pageSize + index + 1) + '. ' + (entry.kind === 'mp3'
-      ? 'MP3 из Telegram' : title + (entry.private ? ' · ссылка скрыта' : '\n' + entry.url)));
+    const position = page * pageSize + index + 1;
+    const nickname = entry.nickname ? ' · заказал ' + entry.nickname : '';
+    lines.push(position + '. ' + (entry.kind === 'mp3'
+      ? 'MP3 из Telegram' + nickname : title + nickname + (entry.private ? ' · ссылка скрыта' : '\n' + entry.url)));
   }
   if (entries.length < row.total) lines.push('Показано ' + Math.min((page + 1) * pageSize, entries.length) + ' из ' + row.total + '.');
   const controls = [];

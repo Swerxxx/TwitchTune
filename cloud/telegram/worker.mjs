@@ -55,10 +55,12 @@ async function readBody(request, limit = 128 * 1024) {
 }
 
 async function sync(db, body) {
-  const { client_id: clientId, owner, rewards, link_orders: linkOrders = false } = body;
+  const { client_id: clientId, owner, rewards, link_orders: linkOrders = false,
+    bare_order_codes: bareOrderCodes = false } = body;
   requireValue(typeof clientId === 'string' && /^[a-z\d]{1,80}$/i.test(clientId));
   requireValue(owner === '' || (typeof owner === 'string' && twitchPattern.test(owner)));
   requireValue(typeof linkOrders === 'boolean');
+  requireValue(typeof bareOrderCodes === 'boolean');
   requireValue(rewards === null || (Array.isArray(rewards) && rewards.length <= 100 && rewards.every(reward =>
     typeof reward?.id === 'string' && rewardPattern.test(reward.id) &&
     Number.isInteger(reward.limit) && reward.limit > 0 && reward.limit <= MAX_SECONDS &&
@@ -70,15 +72,15 @@ async function sync(db, body) {
   }
   const timestamp = now();
   await db.batch([
-    db.prepare(`INSERT INTO bot_settings (id,client_id,owner,rewards,online_until,link_orders)
-      VALUES (1, ?, ?, COALESCE(?, '[]'), ?, ?)
+    db.prepare(`INSERT INTO bot_settings (id,client_id,owner,rewards,online_until,link_orders,bare_order_codes)
+      VALUES (1, ?, ?, COALESCE(?, '[]'), ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET client_id=excluded.client_id,
         owner=CASE WHEN excluded.owner='' THEN owner ELSE excluded.owner END,
         rewards=COALESCE(?, rewards), online_until=excluded.online_until,
-        link_orders=?
+        link_orders=?, bare_order_codes=?
       WHERE owner='' OR excluded.owner='' OR owner=excluded.owner`)
       .bind(clientId, owner, rewards && JSON.stringify(rewards), rewards?.length ? timestamp + 30 : 0,
-        linkOrders, rewards && JSON.stringify(rewards), linkOrders),
+        linkOrders, bareOrderCodes, rewards && JSON.stringify(rewards), linkOrders, bareOrderCodes),
     db.prepare(`UPDATE mp3_drafts SET state='expired', lyrics=NULL, file_id='', track=''
       WHERE state IN ('staged','ready') AND created<=?`).bind(timestamp - DAY),
   ]);
@@ -120,7 +122,9 @@ async function publishQueue(db, body) {
     Array.isArray(entries) && entries.length <= 100 && entries.every(entry => {
       if (typeof entry?.title !== 'string' || entry.title.length < 1 || entry.title.length > 80 ||
           typeof entry.private !== 'boolean' || !['mp3', 'link'].includes(entry.kind) ||
-          typeof entry.url !== 'string' || entry.url.length > 500) return false;
+          typeof entry.url !== 'string' || entry.url.length > 500 ||
+          (entry.nickname !== undefined && (typeof entry.nickname !== 'string' || entry.nickname.length > 25 ||
+          (entry.nickname !== '' && !/^[a-z0-9_]{1,25}$/.test(entry.nickname))))) return false;
       if (entry.private) return entry.url === '';
       try {
         const url = new URL(entry.url);
@@ -142,7 +146,8 @@ async function publishQueue(db, body) {
     }));
   await run(db, `INSERT INTO public_queue (id,total,entries,updated) VALUES (1,?,?,?)
     ON CONFLICT(id) DO UPDATE SET total=excluded.total, entries=excluded.entries, updated=excluded.updated`,
-    total, JSON.stringify(entries), now());
+    total, JSON.stringify(entries.map(({ title, url, private: isPrivate, kind, nickname }) =>
+      ({ title, url, private: isPrivate, kind, nickname: nickname ?? '' }))), now());
   return {};
 }
 

@@ -45,9 +45,27 @@ class CoreTests(unittest.TestCase):
         self.assertNotIn('secret', str(snapshot))
         self.assertTrue(snapshot['entries'][2]['private'])
         self.assertEqual(snapshot['entries'][2]['title'], 'MP3 из Telegram')
+        self.assertEqual([entry['nickname'] for entry in snapshot['entries']], ['', '', ''])
         self.assertNotIn('private-viewer-attachment', str(snapshot))
         store.update(public, status='Пропущено')
         self.assertEqual(store.public_queue_snapshot()['total'], 2)
+        store.db.close()
+
+    def test_public_queue_shows_only_valid_twitch_login(self):
+        store = QueueStore(':memory:')
+        ident = store.add('https://youtu.be/AbCdEf12345', 'TwitchNick', 'r1', viewer_id='12345')
+        row = store.get(ident)
+        mp3 = store.add('в тг TT-12345678', 'TwitchNick', 'r2', viewer_id='12345')
+        with store.db:
+            store.db.execute("UPDATE viewers SET twitch_login='twitchnick' WHERE viewer_key=?", (row['viewer_key'],))
+        self.assertEqual(store.public_queue_snapshot()['entries'][0]['nickname'], 'twitchnick')
+        self.assertEqual(store.public_queue_snapshot()['entries'][1]['nickname'], 'twitchnick')
+        with store.db:
+            store.db.execute("UPDATE viewers SET twitch_login='123456' WHERE viewer_key=?", (row['viewer_key'],))
+        self.assertEqual(store.public_queue_snapshot()['entries'][0]['nickname'], '123456')
+        with store.db:
+            store.db.execute("UPDATE viewers SET twitch_login='12345', nickname='12345' WHERE viewer_key=?", (row['viewer_key'],))
+        self.assertEqual(store.public_queue_snapshot()['entries'][0]['nickname'], '')
         store.db.close()
 
 class ProfileTests(unittest.TestCase):

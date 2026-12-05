@@ -42,6 +42,7 @@ class TelegramTests(unittest.TestCase):
         for text in ('в тг', 'В ТГ!', 'в телегу', 'в телеге', 'трек в telegram', 'отправил в телеграмме'):
             self.assertEqual(telegram_request(text), '', text)
         self.assertEqual(telegram_request('в тг tt-a1b2c3d4'), 'TT-A1B2C3D4')
+        self.assertEqual(telegram_request('  tt-a1b2c3d4  '), 'TT-A1B2C3D4')
         self.assertIsNone(telegram_request('https://youtu.be/test в тг'))
         self.assertIsNone(telegram_request('обычный текст'))
         with self.assertRaises(ValueError): telegram_request('в тг TT-NOPE')
