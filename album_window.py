@@ -4,16 +4,18 @@ from PySide6.QtCore import Qt, QUrl, QSize
 from PySide6.QtGui import QDesktopServices, QIcon
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
                                QPushButton, QListWidget, QListWidgetItem, QStackedWidget)
+from ratings import score_label
 
 
 class AlbumsPanel(QWidget):
-    def __init__(self, store, import_album, play, retry, review, delete):
+    def __init__(self, store, import_album, play, retry, review, delete, review_track):
         super().__init__()
         self.store, self.album_id = store, None
         self.review = review
+        self.review_track = review_track
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        self.info = QLabel('Альбом — одна заявка в очереди и одна общая оценка.\nЯндекс / Spotify / SoundCloud sets / плейлисты YouTube.')
+        self.info = QLabel('Альбом занимает одно место в очереди. Можно оценить отдельные треки и альбом целиком.\nЯндекс / Spotify / SoundCloud sets / плейлисты YouTube.')
         self.info.setObjectName('muted'); self.info.setWordWrap(True)
         layout.addWidget(self.info)
         top = QHBoxLayout()
@@ -46,17 +48,19 @@ class AlbumsPanel(QWidget):
         detail_layout.addWidget(self.tracks, 1)
         actions = QHBoxLayout()
         listen = QPushButton('Слушать альбом'); listen.clicked.connect(lambda: play(self.album_id, 0))
+        album_review = QPushButton('Оценить альбом'); album_review.clicked.connect(lambda: self.review(self.album_id))
         again = QPushButton('Повторить загрузки'); again.clicked.connect(lambda: retry(self.album_id))
         folder = QPushButton('Папка'); folder.clicked.connect(self.open_folder)
-        actions.addWidget(listen); actions.addWidget(again); actions.addWidget(folder)
+        actions.addWidget(listen); actions.addWidget(album_review); actions.addWidget(again); actions.addWidget(folder)
         detail_layout.addLayout(actions)
-        hint = QLabel('Двойной щелчок — начать с выбранного трека. Оценка справа относится ко всему альбому.')
+        hint = QLabel('Выбери трек, чтобы открыть его оценку. Двойной щелчок запускает воспроизведение. «Оценить альбом» открывает общую оценку.')
         hint.setObjectName('micro'); hint.setWordWrap(True)
         footer=QHBoxLayout();footer.addWidget(hint,1)
         self.delete_button=QPushButton('Удалить альбом')
         self.delete_button.clicked.connect(lambda:delete(self.album_id))
         footer.addWidget(self.delete_button)
         detail_layout.addLayout(footer)
+        self.tracks.itemClicked.connect(lambda item: self.review_track(item.data(Qt.UserRole + 1)))
         self.stack.addWidget(details)
 
     def open_album(self, ident):
@@ -92,8 +96,11 @@ class AlbumsPanel(QWidget):
             self.cover.setPixmap(QIcon(self.cover_file(parent)).pixmap(QSize(64,64)))
             for index, row in enumerate(self.store.album_tracks(self.album_id)):
                 seconds = int(row['duration'] or 0)
-                item = QListWidgetItem(f"{index+1:02}  {row['title']}\n{seconds//60}:{seconds%60:02} · {row['status']}" + (' · Замена: YouTube' if row['source']=='Яндекс Музыка' and row['replacement'] else '') + ('\n' + row['error'] if row['error'] else ''))
-                item.setData(Qt.UserRole, index); self.tracks.addItem(item)
+                rating = f" · {score_label(row)}" if row.get('rating') is not None else ''
+                item = QListWidgetItem(f"{index+1:02}  {row['title']}\n{seconds//60}:{seconds%60:02} · {row['status']}{rating}" + (' · Замена: YouTube' if row['source']=='Яндекс Музыка' and row['replacement'] else '') + ('\n' + row['error'] if row['error'] else ''))
+                item.setData(Qt.UserRole, index)
+                item.setData(Qt.UserRole + 1, row['id'])
+                self.tracks.addItem(item)
             self.tracks.setCurrentRow(selected)
 
     @staticmethod

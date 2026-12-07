@@ -44,8 +44,8 @@ class AlbumStoreTests(unittest.TestCase):
         self.assertEqual(len(self.store.rows('history')),1)
         self.assertEqual(self.store.profiles()[0]['rated'],1)
         self.assertTrue(all(r['rating'] is None for r in self.store.album_tracks(album)))
-        with self.assertRaises(ValueError):
-            self.store.rate_criteria(ids[0],dict(text=6,beat=6,flow=6,vibe=6,mix=6))
+        self.store.rate_criteria(ids[0],dict(text=6,beat=6,flow=6,vibe=6,mix=6))
+        self.assertEqual(self.store.get(ids[0])['rating'],66)
         self.store.db.close();self.store=QueueStore(self.path)
         self.assertEqual(self.store.rows('history')[0]['rating'],66)
         self.assertEqual(len(self.store.album_tracks(album)),2)
