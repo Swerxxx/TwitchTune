@@ -525,8 +525,6 @@ class QueueStore:
             row=self.get(ident)
             if not row:
                 raise ValueError('Заявка не найдена.')
-            if row['album_position']>0:
-                raise ValueError('Оценивается альбом целиком, а не отдельный трек.')
             self.db.execute("UPDATE queue SET rating=?, comment=?, rating_scale=10, rating_details='' WHERE id=?", (rating, comment.strip(), ident))
             self._archive_rated(ident)
             self.db.commit()
@@ -555,8 +553,6 @@ class QueueStore:
             row=self.get(ident)
             if not row:
                 raise ValueError('Заявка не найдена.')
-            if row['album_position']>0:
-                raise ValueError('Оценивается альбом целиком, а не отдельный трек.')
             self.db.execute('UPDATE queue SET rating=?, rating_scale=66, rating_details=?, comment=? WHERE id=?',
                             (total, payload, comment.strip(), ident))
             self._archive_rated(ident)
