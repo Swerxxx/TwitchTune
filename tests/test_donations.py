@@ -224,6 +224,78 @@ class DonationCoreTests(unittest.TestCase):
             receipt = priced_message('donationalerts', 'account', dict(raw, amount=200))
             self.assertEqual(allocate_orders(receipt, lambda _: metadata), [])
 
+    def test_donatex_soundcloud_links_capture_musiclink_and_message_and_keep_private_album(self):
+        canonical='https://soundcloud.com/artist/sets/s-ep/s-Key'
+        private_url='https://soundcloud.com/artist/sets/s-ep?secret_token=s-Key&utm_source=copy'
+        from albums import album_reference
+        self.assertEqual(album_reference(private_url),('SoundCloud',canonical))
+        self.assertEqual(album_reference('https://api-v2.soundcloud.com/playlists/2284613'),
+                         ('SoundCloud','https://api-v2.soundcloud.com/playlists/2284613'))
+        self.assertEqual(album_reference('https://api.soundcloud.com/playlists/2284613?secret_token=s-Key'),
+                         ('SoundCloud','https://api.soundcloud.com/playlists/2284613?secret_token=s-Key'))
+        from yt_dlp.extractor.soundcloud import SoundcloudPlaylistIE
+        self.assertTrue(SoundcloudPlaylistIE.suitable('https://api-v2.soundcloud.com/playlists/2284613'))
+        self.assertTrue(SoundcloudPlaylistIE.suitable('https://api.soundcloud.com/playlists/2284613'))
+        self.assertIsNone(album_reference('https://api-v2.soundcloud.com/playlists/playlist-one'))
+        for i,extra in enumerate((dict(message='hello',musicLink=private_url),dict(message=private_url))):
+            receipt,reason=priced_message_checked('donatex','account',raw_donation('sc-'+str(i),**extra))
+            self.assertEqual(reason,'')
+            self.assertEqual(receipt['order_urls'],[canonical])
+
+    def test_donatex_soundcloud_underpaid_album_reports_requested_and_funded_amount(self):
+        url='https://soundcloud.com/artist/sets/album'
+        receipt=priced_message('donatex','account',raw_donation(amount=400,message=url))
+        notes=[]
+        orders=allocate_orders(receipt,lambda _:dict(url=url,tracks=[{}, {}, {}]),notes=notes)
+        self.assertEqual(orders,[])
+        self.assertEqual(notes,['Для альбома из 3 треков нужно 600 ₽. Остатка доната хватает на 2 трека (400 ₽ по текущей цене).'])
+
+    def test_donatex_soundcloud_album_receipt_expands_durably_without_duplicate_children(self):
+        url='https://soundcloud.com/artist/sets/album'
+        metadata=dict(url=url,tracks=[{'url':'https://soundcloud.com/artist/one'},
+                                      {'url':'https://soundcloud.com/artist/two'}])
+        raw=raw_donation('durable-album',amount=400,message='Заказ '+url)
+        receipt=priced_message('donatex','account',raw)
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/'queue.db';store=QueueStore(path)
+            self.assertTrue(store.record_donation(receipt))
+            pending=store.pending_donations()[0]
+            orders=allocate_orders(pending,lambda _:metadata)
+            self.assertEqual([(o['url'],o['paid_tracks']) for o in orders],[(url,2)])
+            self.assertTrue(store.expand_donation(receipt['event_key'],orders))
+            self.assertFalse(store.expand_donation(receipt['event_key'],orders))
+            self.assertEqual(len(store.pending_donations()),1)
+            store.db.close();store=QueueStore(path)
+            try:
+                children=store.pending_donations()
+                self.assertEqual(len(children),1)
+                self.assertEqual(children[0]['event_key'],receipt['event_key']+':track:1')
+                self.assertEqual(children[0]['provider'],'donatex')
+                self.assertEqual(children[0]['paid_tracks'],2)
+            finally:store.db.close()
+
+    def test_donatex_soundcloud_album_enters_app_queue_as_prioritized_album(self):
+        import test_app
+        from test_albums import album_metadata
+        test_app.AppTests.setUpClass()
+        fixture=test_app.AppTests(methodName='runTest')
+        fixture.setUp()
+        try:
+            window=fixture.window;client=SimpleNamespace(provider='donatex')
+            window.donation_settings.active['donatex']=client
+            url='https://soundcloud.com/artist/sets/album'
+            metadata=dict(album_metadata(),url=url,source='SoundCloud')
+            with patch('donation_settings.catalog',return_value=metadata):
+                window.donation_settings.handle(client,'donation',('account',raw_donation('app-album',amount=400,message=url)))
+                deadline=time.monotonic()+4
+                while window.jobs and time.monotonic()<deadline:fixture.application.processEvents()
+            rows=window.store.rows('active')
+            self.assertEqual(len(rows),1)
+            self.assertEqual((rows[0]['source'],rows[0]['donation_priority']),('Альбом',1))
+            self.assertEqual(window.store.donation_pending_count(),0)
+            self.assertEqual(len(window.store.album_tracks(rows[0]['album_id'])),2)
+        finally:fixture.tearDown()
+
     def test_receipt_expansion_is_atomic_and_cannot_be_repriced_on_replay(self):
         receipt=priced_message('donatex','account',raw_donation(amount=400,message='https://youtu.be/one https://youtu.be/two https://youtu.be/three'))
         self.assertTrue(self.store.record_donation(receipt))

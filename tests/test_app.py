@@ -1289,6 +1289,33 @@ class AppTests(unittest.TestCase):
         self.window.media_status(QMediaPlayer.EndOfMedia)
         self.assertEqual(state(),'awaiting_rating')
 
+    def test_playing_selected_album_track_uses_parent_order_and_completion(self):
+        from test_albums import album_metadata
+        album, ids=self.window.store.add_album(album_metadata(),Path(self.folder.name)/'album',
+                                               redemption='album-request',reward_id='reward')
+        parent=self.window.store.album_request(album)
+        self.window.twitch_completions.bind(dict(id='album-request',reward={'id':'reward'},broadcaster_user_id='channel'),'app')
+        for ident in ids:
+            path=Path(self.folder.name)/(ident+'.mp3'); path.write_bytes(b'audio')
+            self.window.store.update(ident,status='Готово',path=str(path))
+        self.window.review_track(ids[1])
+        self.window.comment.setText('draft for this track')
+        self.window.criterion_sliders['text'].restore_score(5)
+        self.window.toggle()
+        self.assertEqual(self.window.current,parent['id'])
+        self.assertEqual(self.window.album_track_index,1)
+        self.assertEqual(self.window.store.get(parent['id'])['status'],'Играет')
+        self.window.media_status(QMediaPlayer.EndOfMedia)
+        self.assertEqual(self.window.store.get(ids[1])['status'],'Готово')
+        self.assertEqual(self.window.store.get(parent['id'])['status'],'Ждёт оценки')
+        self.assertEqual(self.window.review_id,ids[1])
+        self.assertEqual(self.window.comment.text(),'draft for this track')
+        self.assertEqual(self.window.criterion_sliders['text'].score(),5)
+        state=self.window.store.db.execute("SELECT state FROM twitch_completions WHERE redemption='album-request'").fetchone()[0]
+        self.assertEqual(state,'awaiting_rating')
+        self.window.review_album(album)
+        self.assertEqual(self.window.review_id,parent['id'])
+
     def test_natural_end_waits_for_rating_and_skip_does_not_fulfill(self):
         ident=self.ready()
         self.window.store.db.execute("UPDATE queue SET redemption='request',reward_id='reward' WHERE id=?",(ident,))

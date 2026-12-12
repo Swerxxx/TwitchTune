@@ -3,7 +3,7 @@ import json
 import re
 import uuid
 from pathlib import Path
-from urllib.parse import urlparse, parse_qs
+from urllib.parse import urlparse, parse_qs, urlencode
 import requests
 from yt_dlp import YoutubeDL
 from core import parse_link, soundcloud_share_link
@@ -27,8 +27,20 @@ def album_reference(text):
     match = re.fullmatch(r'/(?:intl-[a-z]+/)?album/([A-Za-z0-9]+)/?', p.path)
     if host == 'open.spotify.com' and match:
         return 'Spotify', 'https://open.spotify.com/album/' + match[1]
-    if host in ('soundcloud.com', 'm.soundcloud.com') and re.fullmatch(r'/[^/]+/sets/[^/]+(?:/s-[\w-]+)?/?', p.path):
-        return 'SoundCloud', 'https://soundcloud.com' + p.path.rstrip('/')
+    if host in ('soundcloud.com', 'm.soundcloud.com') and re.fullmatch(r'/[^/]+/sets/[^/]+(?:/(s-[A-Za-z0-9_-]+))?/?', p.path):
+        path=p.path.rstrip('/')
+        secret=parse_qs(p.query).get('secret_token',[''])[0]
+        if secret:
+            if not re.fullmatch(r's-[A-Za-z0-9_-]+',secret):return None
+            existing=re.fullmatch(r'/[^/]+/sets/[^/]+/(s-[A-Za-z0-9_-]+)',path)
+            if existing and existing[1]!=secret:return None
+            if not existing:path+='/'+secret
+        return 'SoundCloud', 'https://soundcloud.com' + path
+    if host in ('api.soundcloud.com','api-v2.soundcloud.com') and re.fullmatch(r'/playlists/(?:soundcloud(?:%3A|:)playlists(?:%3A|:))?\d+/?',p.path):
+        secret=parse_qs(p.query).get('secret_token',[''])[0]
+        if secret and not re.fullmatch(r's-[A-Za-z0-9_-]+',secret):return None
+        base='https://'+host+p.path.rstrip('/')
+        return 'SoundCloud', base+('?'+urlencode({'secret_token':secret}) if secret else '')
     if host in ('youtube.com', 'music.youtube.com', 'm.youtube.com') and p.path == '/playlist':
         ident = parse_qs(p.query).get('list', [''])[0]
         if re.fullmatch(r'[A-Za-z0-9_-]{5,150}', ident):

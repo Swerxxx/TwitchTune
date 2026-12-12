@@ -215,12 +215,16 @@ class DonationSettings(QWidget):
                 if not event['paid_slots']:
                     if store.expand_donation(key,[]):self.owner.log.appendPlainText(PROVIDERS[event['provider']]+': заказ пропущен. '+event['pricing_note'])
                     continue
-                def done(orders,event=event,key=key):
+                allocation_notes=[]
+                def done(orders,event=event,key=key,allocation_notes=allocation_notes):
                     self.resolving.discard(key)
                     if self.owner.closing:return
                     if store.expand_donation(key,orders):
                         count=sum(o['paid_tracks'] for o in orders)
-                        note=' Не хватило оплаты на все ссылки; альбомы принимаются только целиком.' if len(orders)<len(event['order_urls']) else ''
+                        details=list(allocation_notes)
+                        if len(orders)<len(event['order_urls']) and not details:
+                            details.append('Не хватило оплаты на все ссылки; альбомы принимаются только целиком.')
+                        note=(' '+' '.join(details)) if details else ''
                         self.owner.log.appendPlainText(f"{PROVIDERS[event['provider']]}: принято {count} треков, цена {event['unit_price']} ₽/трек."+note)
                     self.process_pending()
                 def failed(_error,key=key):
@@ -230,9 +234,9 @@ class DonationSettings(QWidget):
                         self.owner.log.appendPlainText('Донат: не удалось проверить цену альбома. Повторим через минуту.')
                 if any(album_reference(url) or soundcloud_share_link(url) for url in event['order_urls']):
                     self.resolving.add(key);settings=dict(self.owner.cfg)
-                    self.owner.run_async(lambda event=event,settings=settings:allocate_orders(event,lambda url:catalog(url,cancelled=lambda:self.owner.closing,settings=settings)),done,failed)
+                    self.owner.run_async(lambda event=event,settings=settings,allocation_notes=allocation_notes:allocate_orders(event,lambda url:catalog(url,cancelled=lambda:self.owner.closing,settings=settings),notes=allocation_notes),done,failed)
                 else:
-                    done(allocate_orders(event))
+                    done(allocate_orders(event,notes=allocation_notes))
                     return
                 continue
             if key in getattr(self.owner,'pending_albums',set()):continue

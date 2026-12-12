@@ -557,7 +557,7 @@ class Main(QMainWindow):
         self.build_history_tab()
         self.build_settings_tab()
         # Keep the integration for a later release; no visible Telegram entry now.
-        self.albums_panel = AlbumsPanel(self.store, self.import_album, self.play_album_at, self.retry_album, self.review_album, self.delete_album)
+        self.albums_panel = AlbumsPanel(self.store, self.import_album, self.play_album_at, self.retry_album, self.review_album, self.delete_album, self.review_track)
         self.tabs.addTab(self.albums_panel, 'Альбомы')
         self.build_telegram_tab()
         self.tabs.setTabVisible(5, not TELEGRAM_PAUSED)
@@ -1775,8 +1775,13 @@ class Main(QMainWindow):
 
     def review_album(self, album):
         parent=self.store.album_request(album)
-        if parent:
+        if parent and self.review_id != parent['id']:
             self.review_id=parent['id']
+            self.load_rating()
+
+    def review_track(self, ident):
+        if ident and self.review_id != ident:
+            self.review_id=ident
             self.load_rating()
 
     def import_album(self, url, request=None, metadata=None, *, allow_track=False):
@@ -2470,7 +2475,7 @@ class Main(QMainWindow):
             self.refresh()
 
     def unbind_telegram(self):
-        row = self.selected()
+        row = self.queue_selected()
         if row:
             self.telegram_inbox.unbind(row['viewer_key'])
             self.log.appendPlainText('Сброшена Telegram-привязка: ' + row['viewer'])
@@ -2731,6 +2736,9 @@ class Main(QMainWindow):
         self.play_row(self.store.get(item.data(Qt.UserRole)['id']))
 
     def play_row(self, row):
+        if row and row.get('album_position', 0) > 0 and row.get('album_id'):
+            self.play_album_at(row['album_id'], row['album_position'] - 1)
+            return
         if row and row['source']=='Альбом':
             if row['id']==self.current:
                 self.player.play()
@@ -2916,6 +2924,8 @@ class Main(QMainWindow):
             self.twitch_completions.listened(row, self.client)
             self.flush_twitch_completions()
             self.finish_current('Прослушано',advance=False)
+            if row and row['source']=='Альбом':
+                self.now_viewer.setText('Альбом завершён. Выбери «Оценить альбом» в разделе «Альбомы».')
 
     def finish_current(self, status,advance=True):
         if self.current:

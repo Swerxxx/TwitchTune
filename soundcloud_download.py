@@ -45,8 +45,10 @@ def canonical_soundcloud(url):
         raise SoundCloudError('Недопустимый адрес SoundCloud.')
     if host in ('www.soundcloud.com', 'm.soundcloud.com'):
         host = 'soundcloud.com'
-    if (host != 'soundcloud.com'
-            and not (host == 'api-v2.soundcloud.com' and re.fullmatch(r'/tracks/[0-9]+/?', parsed.path))):
+    is_playlist=(host in ('api.soundcloud.com','api-v2.soundcloud.com')
+                 and re.fullmatch(r'/playlists/(?:soundcloud(?:%3A|:)playlists(?:%3A|:))?[0-9]+/?',parsed.path))
+    is_track=(host=='api-v2.soundcloud.com' and re.fullmatch(r'/tracks/[0-9]+/?',parsed.path))
+    if host!='soundcloud.com' and not (is_playlist or is_track):
         raise SoundCloudError('Ссылка не ведёт на поддерживаемую страницу SoundCloud.')
     query = [(k,v) for k,v in parse_qsl(parsed.query,keep_blank_values=True) if not k.startswith('utm_') and k != 'si']
     return urlunparse(('https', host, parsed.path.rstrip('/'), '', urlencode(query), ''))

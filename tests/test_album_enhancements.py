@@ -103,3 +103,16 @@ class AlbumEnhancementTests(unittest.TestCase):
         with patch('album_covers.catalog',return_value=dict(tracks=[])) as catalog,patch('album_covers.download_cover') as download:
             result=load_album_cover(self.store,self.root/'tracks',self.store.get(parent['id']))
             self.assertEqual(result,str(cover));catalog.assert_called_once();download.assert_not_called()
+
+    def test_track_and_album_reviews_persist_independently_without_extra_profile_average(self):
+        scores={'text':5,'beat':4,'flow':3,'vibe':6,'mix':4}
+        self.store.rate_criteria(self.ids[0],scores,True,maximum=6)
+        parent=self.store.album_request(self.album)
+        self.store.rate_criteria(parent['id'],scores,True,maximum=6)
+        self.assertEqual(self.store.profiles()[0]['rated'],1)
+        self.assertEqual(self.store.profiles()[0]['average66'],48)
+        self.store.db.close()
+        self.store=QueueStore(self.root/'q.db')
+        self.assertEqual(self.store.get(self.ids[0])['rating'],48)
+        self.assertEqual(self.store.get(parent['id'])['rating'],48)
+        self.assertEqual(self.store.profiles()[0]['average66'],48)

@@ -96,7 +96,7 @@ def priced_message_checked(provider,account,data,price=200,include_tests=False):
     return dict(event,order_urls=urls,unit_price=price,paid_slots=slots,pricing_note=note),note
 
 
-def allocate_orders(receipt,album_loader=None):
+def allocate_orders(receipt,album_loader=None,notes=None):
     """Each song costs one slot; albums are accepted whole or skipped whole."""
     remaining=receipt['paid_slots'];orders=[]
     for index,url in enumerate(receipt['order_urls'],1):
@@ -109,7 +109,13 @@ def allocate_orders(receipt,album_loader=None):
             metadata=album_loader(url)
             count=len(metadata.get('tracks') or [])
             if not count:raise ValueError('В альбоме нет треков.')
-        if count>remaining:continue
+        if count>remaining:
+            if metadata is not None and notes is not None:
+                required=count*receipt['unit_price']
+                available=remaining*receipt['unit_price']
+                notes.append(f'Для альбома из {count} треков нужно {required} ₽. '
+                             f'Остатка доната хватает на {remaining} трека ({available} ₽ по текущей цене).')
+            continue
         child={k:v for k,v in receipt.items() if k not in ('order_urls','pricing_note')}
         child.update(event_key=receipt['event_key']+f':track:{index}',url=url,paid_tracks=count)
         if metadata is not None:child['album_metadata']=metadata
