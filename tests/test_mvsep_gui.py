@@ -40,14 +40,14 @@ class MVSEPGUITests(unittest.TestCase):
             cloud.assert_called_once()
             args, kwargs = cloud.call_args
             self.assertEqual(args[0], window.mix_original)
-            self.assertEqual(args[1], Path(self.folder.name) / (ident + '.stems'))
+            self.assertEqual(Path(args[1]), (Path(self.folder.name) / (ident + '.stems')).resolve())
             self.assertEqual(args[2], 'test-token')
             self.assertEqual(kwargs['duration'], 12.0)
             calls[0][1](result)
             window.media_status(test_app.QMediaPlayer.LoadedMedia)
         self.assertTrue(window.mix_active)
         self.assertEqual(window.player.position(), 1470)
-        self.assertEqual(window.player.source.toLocalFile(), str(output))
+        self.assertEqual(Path(window.player.source.toLocalFile()), output)
 
     def test_cloud_failure_restores_original_position_and_play_state(self):
         window = self.window
@@ -74,6 +74,6 @@ class MVSEPGUITests(unittest.TestCase):
 
         self.assertEqual(window.player.position(), 2460)
         self.assertEqual(window.player.playbackState(), test_app.QMediaPlayer.PlayingState)
-        self.assertEqual(window.player.source.toLocalFile(), window.mix_original)
+        self.assertEqual(Path(window.player.source.toLocalFile()), Path(window.mix_original))
         self.assertFalse(window.mix_active)
         self.assertEqual(len(warnings), 1)

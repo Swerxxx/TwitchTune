@@ -114,7 +114,7 @@ class AppTests(unittest.TestCase):
         work.call_args.args[1](alternate)
         window.player.setPosition(0)
         window.media_status(QMediaPlayer.LoadedMedia)
-        self.assertEqual(window.player.source.toLocalFile(), str(alternate))
+        self.assertEqual(Path(window.player.source.toLocalFile()), alternate)
         self.assertEqual(window.player.position(), 7520)
         self.assertNotEqual(window.player.playbackState(), QMediaPlayer.PlayingState)
         self.assertEqual(window.current, ident)
@@ -123,7 +123,7 @@ class AppTests(unittest.TestCase):
         window.toggle_instrumental()
         window.player.setPosition(0)
         window.media_status(QMediaPlayer.LoadedMedia)
-        self.assertEqual(window.player.source.toLocalFile(), original)
+        self.assertEqual(Path(window.player.source.toLocalFile()), Path(original))
         self.assertEqual(window.player.position(), 7520)
         self.assertEqual(window.player.playbackState(), QMediaPlayer.PlayingState)
 
@@ -135,7 +135,7 @@ class AppTests(unittest.TestCase):
             window.toggle_instrumental()
         window.play_row(window.store.get(second))
         work.call_args.args[1](Path(self.folder.name) / 'old.mp3')
-        self.assertEqual(window.player.source.toLocalFile(), window.store.get(second)['path'])
+        self.assertEqual(Path(window.player.source.toLocalFile()), Path(window.store.get(second)['path']))
         self.assertTrue(window.mix_button.isEnabled())
 
     def test_guilty_knight_uses_every_palette_and_preserves_choice(self):

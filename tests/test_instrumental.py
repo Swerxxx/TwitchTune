@@ -98,7 +98,7 @@ class InstrumentalTests(unittest.TestCase):
             window.media_status(test_app.QMediaPlayer.EndOfMedia)
             finish.assert_called_once_with('Прослушано', advance=False)
         work.call_args.args[1](Path(self.folder.name) / 'old.mp3')
-        self.assertEqual(window.player.source.toLocalFile(), window.store.get(second)['path'])
+        self.assertEqual(Path(window.player.source.toLocalFile()), Path(window.store.get(second)['path']))
         self.assertFalse(window.mix_active)
 
     def test_load_timeout_survives_pause_and_restores_original(self):
@@ -114,7 +114,7 @@ class InstrumentalTests(unittest.TestCase):
             window.toggle()
             timers[0]()
             self.assertFalse(window.mix_active)
-            self.assertEqual(window.player.source.toLocalFile(), original)
+            self.assertEqual(Path(window.player.source.toLocalFile()), Path(original))
             warning.assert_called_once()
             self.assertEqual(window.mix_transition, (1200, False))
             window.media_status(test_app.QMediaPlayer.LoadedMedia)
