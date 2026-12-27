@@ -16,3 +16,9 @@ cookies*.txt
 *.log
 tracks/
 Альбомы/
+
+# Local standalone chat Worker config / credentials
+/cloud/queue/wrangler.jsonc
+/cloud/queue/.dev.vars*
+/cloud/queue/.env*
+/cloud/queue/.wrangler/

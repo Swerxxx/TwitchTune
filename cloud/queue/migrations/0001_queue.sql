@@ -1,0 +1,6 @@
+CREATE TABLE IF NOT EXISTS chat_queue (
+  id INTEGER PRIMARY KEY CHECK(id=1),
+  sent INTEGER NOT NULL,
+  refreshed INTEGER NOT NULL,
+  entries TEXT NOT NULL
+);
