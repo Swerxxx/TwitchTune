@@ -26,6 +26,8 @@ from binary_updates import UpdateError, packaged_windows, version_tuple
 from release_notes import notes_text
 from release_version import VERSION
 from minigames import ANIME_TITLE, IQ_TITLE, QuizDialog
+from queue_chat_settings import QueueChatSettings
+from queue_chat import Publisher as ChatQueuePublisher
 from core import QueueStore, load_config, save_config, telegram_request, telegram_delivery_note, parse_link, soundcloud_share_link
 from media import Downloader, search, load_saved_cover
 from twitch import TwitchClient, MANAGE_SCOPE
@@ -212,6 +214,7 @@ class Main(QMainWindow):
         APP.mkdir(exist_ok=True)
         existing_profile = (APP / 'queue.sqlite3').is_file() or (APP / 'settings.json').is_file()
         self.store = QueueStore(str(APP / 'queue.sqlite3'))
+        self.chat_queue = None if smoke_test else ChatQueuePublisher.configured(self.store, APP)
         self.twitch_completions = TwitchCompletions(self.store)
         self.completions_busy = False
         self.cfg = load_config(APP)
@@ -700,6 +703,8 @@ class Main(QMainWindow):
         sections['updates'].addWidget(self.binary_updates)
         self.order_notifications = OrderNotifications(self, APP)
         sections['stream'].addWidget(self.order_notifications)
+        self.chat_queue_settings = QueueChatSettings(self, APP)
+        sections['stream'].addWidget(self.chat_queue_settings)
         appearance = QGroupBox('ОФОРМЛЕНИЕ ИНТЕРФЕЙСА')
         appearance_layout = QFormLayout(appearance)
         self.interface_style_picker = QComboBox()
@@ -1947,6 +1952,8 @@ class Main(QMainWindow):
             QMessageBox.warning(self, 'Не удалось добавить', str(exc))
 
     def refresh(self):
+        if getattr(self, 'chat_queue', None):
+            self.chat_queue.changed.set()
         selected = self.selected()
         draft = self.rating_draft() if selected else None
         rows = self.store.rows()
@@ -3042,6 +3049,8 @@ class Main(QMainWindow):
             return
         if not self.closing:
             self.closing = True
+            if self.chat_queue:
+                self.chat_queue.close()
             self.reward_refresh_timer.stop()
             self.completion_timer.stop()
             self.bridge_timer.stop()
