@@ -26,6 +26,8 @@ from binary_updates import UpdateError, packaged_windows, version_tuple
 from release_notes import notes_text
 from release_version import VERSION
 from minigames import ANIME_TITLE, IQ_TITLE, QuizDialog
+from queue_auto_settings import AutoQueueSettings
+from queue_auto_config import twitch_client_id as default_twitch_client_id
 from queue_chat_settings import QueueChatSettings
 from queue_chat import Publisher as ChatQueuePublisher
 from core import QueueStore, load_config, save_config, telegram_request, telegram_delivery_note, parse_link, soundcloud_share_link
@@ -214,6 +216,7 @@ class Main(QMainWindow):
         APP.mkdir(exist_ok=True)
         existing_profile = (APP / 'queue.sqlite3').is_file() or (APP / 'settings.json').is_file()
         self.store = QueueStore(str(APP / 'queue.sqlite3'))
+        self.auto_queue = None
         self.chat_queue = None if smoke_test else ChatQueuePublisher.configured(self.store, APP)
         self.twitch_completions = TwitchCompletions(self.store)
         self.completions_busy = False
@@ -705,6 +708,8 @@ class Main(QMainWindow):
         sections['stream'].addWidget(self.order_notifications)
         self.chat_queue_settings = QueueChatSettings(self, APP)
         sections['stream'].addWidget(self.chat_queue_settings)
+        self.auto_queue_settings = AutoQueueSettings(self, APP)
+        sections['stream'].addWidget(self.auto_queue_settings)
         appearance = QGroupBox('ОФОРМЛЕНИЕ ИНТЕРФЕЙСА')
         appearance_layout = QFormLayout(appearance)
         self.interface_style_picker = QComboBox()
@@ -1391,12 +1396,17 @@ class Main(QMainWindow):
 
     def connect_twitch(self, force=False):
         cid = self.cfg.get('client_id')
+        if not cid and default_twitch_client_id():
+            cid = self.cfg['client_id'] = default_twitch_client_id()
+            save_config(APP, self.cfg)
         if not cid:
             cid, ok = QInputDialog.getText(self, 'Twitch Client ID', 'Вставь Client ID приложения Twitch (без секрета):')
             if not ok or not cid.strip():
                 return
             self.cfg['client_id'] = cid.strip()
             save_config(APP, self.cfg)
+        if hasattr(self, 'auto_queue_settings'):
+            self.auto_queue_settings.before_login()
         self.reward_refresh_timer.stop()
         self.reward_refresh_button.setEnabled(False)
         self.reward_refresh_busy = False
@@ -1419,6 +1429,8 @@ class Main(QMainWindow):
         self.log.appendPlainText(error)
 
     def after_login(self, info):
+        if hasattr(self, 'auto_queue_settings') and not self.smoke_test:
+            self.auto_queue_settings.after_login(info)
         if info.get('user_id'):
             self.cfg['telegram_streamer_twitch_id'] = str(info['user_id'])
             try:
@@ -1954,6 +1966,8 @@ class Main(QMainWindow):
     def refresh(self):
         if getattr(self, 'chat_queue', None):
             self.chat_queue.changed.set()
+        if getattr(self, 'auto_queue', None):
+            self.auto_queue.changed.set()
         selected = self.selected()
         draft = self.rating_draft() if selected else None
         rows = self.store.rows()
@@ -3051,6 +3065,8 @@ class Main(QMainWindow):
             self.closing = True
             if self.chat_queue:
                 self.chat_queue.close()
+            if self.auto_queue:
+                self.auto_queue.close()
             self.reward_refresh_timer.stop()
             self.completion_timer.stop()
             self.bridge_timer.stop()
