@@ -22,3 +22,11 @@ tracks/
 /cloud/queue/.dev.vars*
 /cloud/queue/.env*
 /cloud/queue/.wrangler/
+
+# Shared queue preview configuration (never commit deployed IDs or local secrets)
+/cloud/queue-v2/wrangler.jsonc
+/cloud/queue-v2/.dev.vars*
+/cloud/queue-v2/.env*
+/cloud/queue-v2/.wrangler/
+chat_queue_auto.json
+chat_queue.json
