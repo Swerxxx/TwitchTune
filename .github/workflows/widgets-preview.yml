@@ -53,16 +53,16 @@ jobs:
         run: |
           Copy-Item OVERLAY_WIDGETS.md dist/TwitchTune/OVERLAY_WIDGETS.md
           Copy-Item run_widgets_preview.cmd dist/TwitchTune/run_widgets_preview.cmd
-          python -c "import shutil; shutil.make_archive('TwitchTune-Widgets-Preview-Windows-x64','zip','dist','TwitchTune')"
+          python -c "import shutil; shutil.make_archive('TwitchTune-Widgets-Layout-Preview-Windows-x64','zip','dist','TwitchTune')"
           if ($LASTEXITCODE -ne 0) { throw 'Preview packing failed.' }
-          $hash=(Get-FileHash TwitchTune-Widgets-Preview-Windows-x64.zip -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  TwitchTune-Widgets-Preview-Windows-x64.zip" | Set-Content -Encoding ascii TwitchTune-Widgets-Preview-Windows-x64.sha256
-          Get-Content TwitchTune-Widgets-Preview-Windows-x64.sha256
+          $hash=(Get-FileHash TwitchTune-Widgets-Layout-Preview-Windows-x64.zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  TwitchTune-Widgets-Layout-Preview-Windows-x64.zip" | Set-Content -Encoding ascii TwitchTune-Widgets-Layout-Preview-Windows-x64.sha256
+          Get-Content TwitchTune-Widgets-Layout-Preview-Windows-x64.sha256
       - uses: actions/upload-artifact@v4
         with:
-          name: TwitchTune-Widgets-Preview-Windows-x64
+          name: TwitchTune-Widgets-Layout-Preview-Windows-x64
           path: |
-            TwitchTune-Widgets-Preview-Windows-x64.zip
-            TwitchTune-Widgets-Preview-Windows-x64.sha256
+            TwitchTune-Widgets-Layout-Preview-Windows-x64.zip
+            TwitchTune-Widgets-Layout-Preview-Windows-x64.sha256
           compression-level: 0
           retention-days: 7

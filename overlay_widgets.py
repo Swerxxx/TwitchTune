@@ -25,6 +25,52 @@ def short_text(value):
     return ' '.join(str(value or '').split())
 
 
+class LayoutMoveLayer(QWidget):
+    """Full-window input shield in layout mode; no rating controls receive input."""
+    def __init__(self,window):
+        super().__init__(window)
+        self.window=window;self.origin=None;self.start=None
+        self.setMouseTracking(True);self.setCursor(Qt.OpenHandCursor)
+        self.setAccessibleName('Перетащить '+window.windowTitle())
+        self.hide()
+
+    def paintEvent(self,event):
+        p=QPainter(self);p.setRenderHint(QPainter.Antialiasing)
+        # Nonzero alpha ensures even the transparent corners are draggable on Windows.
+        p.fillRect(self.rect(),QColor(16,25,12,16))
+        color=self.window.accent
+        p.setPen(QPen(color,2,Qt.DashLine));p.setBrush(Qt.NoBrush)
+        p.drawRoundedRect(self.rect().adjusted(2,2,-3,-3),6,6)
+        f=QFont('Segoe UI');f.setPixelSize(13);f.setBold(True);p.setFont(f)
+        text='ПЕРЕТАЩИ МЫШЬЮ';width=min(self.width()-12,QFontMetrics(f).horizontalAdvance(text)+42)
+        bar=QRect((self.width()-width)//2,6,width,26)
+        p.setPen(QPen(color,1));p.setBrush(QColor('#111710'));p.drawRoundedRect(bar,5,5)
+        p.setPen(color);p.drawText(bar,Qt.AlignCenter,text)
+        p.end()
+
+    def mousePressEvent(self,event):
+        if event.button()==Qt.LeftButton:
+            self.origin=event.globalPosition().toPoint();self.start=self.window.pos()
+            self.window.raise_();self.setCursor(Qt.ClosedHandCursor);event.accept()
+        else:event.accept()
+
+    def mouseMoveEvent(self,event):
+        if self.origin is not None:
+            self.window.move(self.start+event.globalPosition().toPoint()-self.origin)
+        event.accept()
+
+    def mouseReleaseEvent(self,event):
+        if self.origin is not None and event.button()==Qt.LeftButton:
+            self.window.move(self.start+event.globalPosition().toPoint()-self.origin)
+            self.origin=self.start=None;self.setCursor(Qt.OpenHandCursor)
+            self.window.manager.moved(self.window.kind,self.window)
+        event.accept()
+
+    def reset_drag(self):
+        self.origin=self.start=None;self.setCursor(Qt.OpenHandCursor)
+
+
+
 class OverlayWindow(QWidget):
     def __init__(self,kind,manager,interactive=False):
         flags=Qt.Tool|Qt.FramelessWindowHint|Qt.WindowStaysOnTopHint
@@ -45,6 +91,7 @@ class OverlayWindow(QWidget):
         self.anchor_pos=QPoint()
         self.desired=False
         self.animation=None
+        self.layout_editing=False;self.move_layer=None
         self.resize(self.base_w,self.base_h)
         self.setMouseTracking(True)
 
@@ -138,14 +185,39 @@ class OverlayWindow(QWidget):
         group.finished.connect(done)
         self.animation=group;group.start()
 
+    def set_layout_editing(self,active):
+        self.layout_editing=bool(active)
+        if active and self.move_layer is None:self.move_layer=LayoutMoveLayer(self)
+        self.drag_origin=self.drag_start=None;self.unsetCursor()
+        if self.move_layer:
+            self.move_layer.reset_drag();self.move_layer.setGeometry(self.rect())
+            self.move_layer.setVisible(active)
+            if active:self.move_layer.raise_()
+        # In a rating widget this also disables buttons and keyboard edits.
+        self.layout_editing_changed()
+
+    def layout_editing_changed(self):pass
+
+    def resizeEvent(self,event):
+        super().resizeEvent(event)
+        if self.move_layer:self.move_layer.setGeometry(self.rect())
+
+    def stop_animation(self):
+        if self.animation:
+            self.animation.stop();self.animation.deleteLater();self.animation=None
+        self.setWindowOpacity(1.)
+
     def closeEvent(self,event):
         if getattr(self.manager,'closing',False):
             event.accept();return
-        event.ignore();self.animate(False)
+        event.ignore()
+        if self.layout_editing:self.manager.cancel_layout()
+        else:self.animate(False)
 
     def mousePressEvent(self,event):
         x=event.position().x()*self.base_w/max(self.width(),1)
         y=event.position().y()*self.base_h/max(self.height(),1)
+        if self.layout_editing:event.accept();return
         if event.button()==Qt.LeftButton and (y<42 or event.modifiers()&Qt.AltModifier):
             if self.animation:
                 self.animation.stop();self.animation.deleteLater();self.animation=None;self.setWindowOpacity(1.)
@@ -332,20 +404,23 @@ QPushButton:disabled {{color:#464d49;border-color:#404847;background:#111719;}}
         self.note='' if self.editable else ('Другой режим · основное окно' if self.row else 'Нет трека для оценки')
         self.sync()
 
+    def layout_editing_changed(self):
+        self.sync()
+
     def sync(self):
         if not hasattr(self,'buttons'):return
         for key,buttons in self.buttons.items():
             for i,b in enumerate(buttons,1):
                 b.setChecked(self.values.get(key)==i)
-                b.setEnabled(self.editable and not self.stale and (key!='text' or self.text_enabled))
+                b.setEnabled(not self.layout_editing and self.editable and not self.stale and (key!='text' or self.text_enabled))
         self.text_button.setText('Текст: да' if self.text_enabled else 'Текст: нет')
-        self.text_button.setEnabled(self.editable and not self.stale)
+        self.text_button.setEnabled(not self.layout_editing and self.editable and not self.stale)
         self.save_button.setText(('Обновить' if self.target==self.latest else 'Новый трек') if self.stale else 'Сохранить')
-        self.save_button.setEnabled(self.stale or (self.dirty and self.editable and rating_total(self.values,self.text_enabled) is not None))
+        self.save_button.setEnabled(not self.layout_editing and (self.stale or (self.dirty and self.editable and rating_total(self.values,self.text_enabled) is not None)))
         self.update()
 
     def set_score(self,key,score,index):
-        if not self.editable or self.stale or key=='text' and not self.text_enabled:return
+        if self.layout_editing or not self.editable or self.stale or key=='text' and not self.text_enabled:return
         self.values[key]=score;self.dirty=True;self.note=''
         self.active=index;self.advance_row(1,wrap=False);self.sync()
 
@@ -353,7 +428,7 @@ QPushButton:disabled {{color:#464d49;border-color:#404847;background:#111719;}}
         self.set_score(CRITERIA[self.active][0],score,self.active)
 
     def advance_row(self,delta,wrap=True):
-        if not self.editable or self.stale:return
+        if self.layout_editing or not self.editable or self.stale:return
         for _ in range(5):
             n=(self.active+delta)%5 if wrap else max(0,min(4,self.active+delta))
             self.active=n
@@ -361,12 +436,13 @@ QPushButton:disabled {{color:#464d49;border-color:#404847;background:#111719;}}
         self.update()
 
     def toggle_text(self):
-        if not self.editable or self.stale:return
+        if self.layout_editing or not self.editable or self.stale:return
         self.text_enabled=not self.text_enabled;self.dirty=True
         if not self.text_enabled and self.active==0:self.active=1
         self.sync()
 
     def save(self):
+        if self.layout_editing:return
         if self.stale:
             self.dirty=False;self.reload_target();return
         if not self.dirty or not self.editable or rating_total(self.values,self.text_enabled) is None:return
