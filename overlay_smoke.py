@@ -53,11 +53,10 @@ def run_widgets_smoke(window,app,health_file):
         config['master']='Ctrl+Alt+Shift+F23' if os.name=='nt' else ''
         manager.apply(config);manager.update_state()
         if os.name=='nt':
-            import ctypes
             from widget_hotkeys import WM_HOTKEY
-            ident=next(i for i,k in manager.binder.native.actions.items() if k=='all')
-            thread=ctypes.windll.kernel32.GetCurrentThreadId()
-            assert ctypes.windll.user32.PostThreadMessageW(thread,WM_HOTKEY,ident,(0x86<<16)|7)
+            native=manager.binder.native
+            ident=next(i for i,k in native.actions.items() if k=='all')
+            assert native.hwnd and native.api.PostMessageW(native.hwnd,WM_HOTKEY,ident,(0x86<<16)|7)
         else:manager.toggle('all')
         QTimer.singleShot(500,verify)
     except Exception as exc:fail(exc)

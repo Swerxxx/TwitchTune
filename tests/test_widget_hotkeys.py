@@ -83,14 +83,24 @@ class HotkeyTests(unittest.TestCase):
         self.assertEqual(self.toggle.call_args_list, [call(k) for k in bindings])
 
     @unittest.skipUnless(sys.platform == 'win32', 'requires Windows desktop')
-    def test_windows_thread_message_and_release(self):
+    def test_windows_hwnd_message_and_release(self):
         keys = WidgetHotkeys(self.app, self.toggle)
         self.addCleanup(keys.close)
         keys.replace({'current': 'Ctrl+Alt+Shift+F23'})
         ident = next(iter(keys.actions))
-        thread = ctypes.windll.kernel32.GetCurrentThreadId()
-        self.assertTrue(ctypes.windll.user32.PostThreadMessageW(thread, WM_HOTKEY, ident, (0x86 << 16) | 7))
-        self.app.processEvents()
+        from PySide6.QtTest import QTest
+        self.assertTrue(keys.hwnd)
+        self.assertTrue(keys.api.PostMessageW(keys.hwnd, WM_HOTKEY, ident, 0))
+        QTest.qWait(30)
+        self.toggle.assert_not_called()
+        self.assertTrue(keys.api.PostMessageW(keys.hwnd, WM_HOTKEY, ident, (0x86 << 16) | 7))
+        QTest.qWait(150)
         self.toggle.assert_called_once_with('current')
         keys.close()
         self.assertFalse(keys.pending)
+        self.assertFalse(keys.hwnd)
+        other=WidgetHotkeys(self.app,self.toggle)
+        self.addCleanup(other.close)
+        other.replace({'all':'Ctrl+Alt+Shift+F23'})
+        self.assertTrue(other.hwnd)
+        other.close()
