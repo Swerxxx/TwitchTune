@@ -1,0 +1,725 @@
+{
+  "schema_version": 1,
+  "coordinate_space": "logical_px",
+  "pixel_scale": 2,
+  "rect_format": "[x,y,width,height], top-left origin; scale uniformly to widget viewport",
+  "font_hint": {
+    "family": "Segoe UI",
+    "title_family": "Segoe UI Semibold",
+    "notes": "Any Cyrillic-capable UI font; font sizes below are logical pixels. Elide long text. No fonts bundled or needed."
+  },
+  "themes": {
+    "green": {
+      "name": "Acid Grunge",
+      "accent": "#bdff25",
+      "mid": "#88c706",
+      "deep": "#394d0a",
+      "text": "#eff5e1",
+      "muted": "#c4ceae",
+      "track": "#222c16",
+      "border": "#687836",
+      "button_text": "#0b1008",
+      "directory": "green",
+      "files": {
+        "now_shell": "green/now_shell.png",
+        "disc": "green/disc.png",
+        "hub": "green/hub.png",
+        "queue": "green/queue.png",
+        "rating": "green/rating.png"
+      }
+    },
+    "cobalt": {
+      "name": "Cobalt Forge",
+      "accent": "#5f9eff",
+      "mid": "#3268c9",
+      "deep": "#14294e",
+      "text": "#f0f5ff",
+      "muted": "#bacded",
+      "track": "#1c2a43",
+      "border": "#41609c",
+      "button_text": "#091326",
+      "directory": "cobalt",
+      "files": {
+        "now_shell": "cobalt/now_shell.png",
+        "disc": "cobalt/disc.png",
+        "hub": "cobalt/hub.png",
+        "queue": "cobalt/queue.png",
+        "rating": "cobalt/rating.png"
+      }
+    },
+    "ice": {
+      "name": "Bio Armor",
+      "accent": "#81ecf1",
+      "mid": "#348d9c",
+      "deep": "#173e47",
+      "text": "#ecfbff",
+      "muted": "#abd3db",
+      "track": "#1b3338",
+      "border": "#4c8189",
+      "button_text": "#092226",
+      "directory": "ice",
+      "files": {
+        "now_shell": "ice/now_shell.png",
+        "disc": "ice/disc.png",
+        "hub": "ice/hub.png",
+        "queue": "ice/queue.png",
+        "rating": "ice/rating.png"
+      }
+    }
+  },
+  "widgets": {
+    "now": {
+      "size": [
+        720,
+        236
+      ],
+      "base": "now_shell",
+      "layers": [
+        "now_shell",
+        "disc",
+        "hub",
+        "dynamic_fields"
+      ],
+      "disc": {
+        "file": "disc",
+        "rect": [
+          40,
+          38,
+          160,
+          160
+        ],
+        "pivot": [
+          120,
+          118
+        ],
+        "rotation_speed_hint_degrees_per_second": 100
+      },
+      "hub": {
+        "file": "hub",
+        "rect": [
+          80,
+          78,
+          80,
+          80
+        ]
+      },
+      "fields": {
+        "requester": {
+          "rect": [
+            228,
+            64,
+            244,
+            36
+          ],
+          "font_px": 24,
+          "alignment": "left",
+          "color": "accent"
+        },
+        "duration": {
+          "rect": [
+            480,
+            65,
+            136,
+            35
+          ],
+          "font_px": 20,
+          "alignment": "right",
+          "color": "muted"
+        },
+        "title": {
+          "rect": [
+            227,
+            98,
+            405,
+            51
+          ],
+          "font_px": 40,
+          "alignment": "left",
+          "color": "text"
+        },
+        "progress": {
+          "rect": [
+            228,
+            156,
+            384,
+            12
+          ],
+          "color": "accent",
+          "background": "track"
+        },
+        "artist_optional": {
+          "rect": [
+            228,
+            173,
+            384,
+            25
+          ],
+          "font_px": 18,
+          "alignment": "left",
+          "color": "muted"
+        }
+      },
+      "notes": "Do not bake any song, requester or progress value. Draw optional artist only when needed. Move the whole widget as a single unit on track change. Rotate just disc around exact pivot (not background or hub)."
+    },
+    "queue": {
+      "size": [
+        780,
+        236
+      ],
+      "base": "queue",
+      "fields": {
+        "header": {
+          "rect": [
+            337,
+            17,
+            171,
+            33
+          ],
+          "font_px": 24,
+          "alignment": "center",
+          "color": "text"
+        }
+      },
+      "rows": [
+        {
+          "rank": {
+            "rect": [
+              118,
+              60,
+              42,
+              44
+            ],
+            "font_px": 22,
+            "alignment": "left",
+            "color": "accent"
+          },
+          "title": {
+            "rect": [
+              188,
+              60,
+              258,
+              44
+            ],
+            "font_px": 27,
+            "alignment": "left",
+            "color": "accent"
+          },
+          "requester": {
+            "rect": [
+              458,
+              60,
+              130,
+              44
+            ],
+            "font_px": 20,
+            "alignment": "left",
+            "color": "text"
+          },
+          "duration": {
+            "rect": [
+              599,
+              60,
+              63,
+              44
+            ],
+            "font_px": 21,
+            "alignment": "right",
+            "color": "text"
+          }
+        },
+        {
+          "rank": {
+            "rect": [
+              118,
+              104,
+              42,
+              44
+            ],
+            "font_px": 22,
+            "alignment": "left",
+            "color": "muted"
+          },
+          "title": {
+            "rect": [
+              188,
+              104,
+              258,
+              44
+            ],
+            "font_px": 25,
+            "alignment": "left",
+            "color": "text"
+          },
+          "requester": {
+            "rect": [
+              458,
+              104,
+              130,
+              44
+            ],
+            "font_px": 20,
+            "alignment": "left",
+            "color": "muted"
+          },
+          "duration": {
+            "rect": [
+              599,
+              104,
+              63,
+              44
+            ],
+            "font_px": 21,
+            "alignment": "right",
+            "color": "muted"
+          }
+        },
+        {
+          "rank": {
+            "rect": [
+              118,
+              148,
+              42,
+              44
+            ],
+            "font_px": 22,
+            "alignment": "left",
+            "color": "muted"
+          },
+          "title": {
+            "rect": [
+              188,
+              148,
+              258,
+              44
+            ],
+            "font_px": 25,
+            "alignment": "left",
+            "color": "text"
+          },
+          "requester": {
+            "rect": [
+              458,
+              148,
+              130,
+              44
+            ],
+            "font_px": 20,
+            "alignment": "left",
+            "color": "muted"
+          },
+          "duration": {
+            "rect": [
+              599,
+              148,
+              63,
+              44
+            ],
+            "font_px": 21,
+            "alignment": "right",
+            "color": "muted"
+          }
+        }
+      ],
+      "notes": "Three upcoming rows only (not the current track). Added 16px horizontal and 6px vertical transparent padding to original Edge queue shell, so outline is not cropped. All rows derive from live queue; may hide second/third values if fewer entries."
+    },
+    "rating": {
+      "size": [
+        350,
+        510
+      ],
+      "base": "rating",
+      "fields": {
+        "header": {
+          "rect": [
+            34,
+            19,
+            179,
+            49
+          ],
+          "font_px": 25,
+          "alignment": "left",
+          "color": "text"
+        },
+        "total_label": {
+          "rect": [
+            34,
+            388,
+            134,
+            42
+          ],
+          "font_px": 25,
+          "alignment": "left",
+          "color": "accent"
+        },
+        "total": {
+          "rect": [
+            169,
+            387,
+            146,
+            43
+          ],
+          "font_px": 32,
+          "alignment": "right",
+          "color": "text"
+        },
+        "save_button": {
+          "rect": [
+            34,
+            439,
+            282,
+            41
+          ],
+          "font_px": 21,
+          "alignment": "center",
+          "fill": "accent",
+          "text_color": "button_text"
+        },
+        "optional_save_button_split": {
+          "rect": [
+            34,
+            439,
+            230,
+            41
+          ]
+        },
+        "optional_toggle": {
+          "rect": [
+            270,
+            439,
+            46,
+            41
+          ]
+        },
+        "optional_status": {
+          "rect": [
+            34,
+            482,
+            282,
+            13
+          ],
+          "font_px": 12,
+          "alignment": "center",
+          "color": "muted"
+        }
+      },
+      "criteria": [
+        {
+          "index": 0,
+          "key": "text",
+          "label": "Текст",
+          "label_rect": [
+            34,
+            83,
+            234,
+            36
+          ],
+          "label_font_px": 22,
+          "value_rect": [
+            270,
+            83,
+            45,
+            36
+          ],
+          "value_font_px": 21,
+          "slider_rect": [
+            34,
+            117,
+            282,
+            17
+          ],
+          "segment_rects": [
+            [
+              35,
+              117,
+              43,
+              17
+            ],
+            [
+              82,
+              117,
+              43,
+              17
+            ],
+            [
+              129,
+              117,
+              43,
+              17
+            ],
+            [
+              176,
+              117,
+              43,
+              17
+            ],
+            [
+              223,
+              117,
+              43,
+              17
+            ],
+            [
+              270,
+              117,
+              43,
+              17
+            ]
+          ]
+        },
+        {
+          "index": 1,
+          "key": "beat",
+          "label": "Бит",
+          "label_rect": [
+            34,
+            142,
+            234,
+            36
+          ],
+          "label_font_px": 22,
+          "value_rect": [
+            270,
+            142,
+            45,
+            36
+          ],
+          "value_font_px": 21,
+          "slider_rect": [
+            34,
+            176,
+            282,
+            17
+          ],
+          "segment_rects": [
+            [
+              35,
+              176,
+              43,
+              17
+            ],
+            [
+              82,
+              176,
+              43,
+              17
+            ],
+            [
+              129,
+              176,
+              43,
+              17
+            ],
+            [
+              176,
+              176,
+              43,
+              17
+            ],
+            [
+              223,
+              176,
+              43,
+              17
+            ],
+            [
+              270,
+              176,
+              43,
+              17
+            ]
+          ]
+        },
+        {
+          "index": 2,
+          "key": "flow",
+          "label": "Флоу",
+          "label_rect": [
+            34,
+            201,
+            234,
+            36
+          ],
+          "label_font_px": 22,
+          "value_rect": [
+            270,
+            201,
+            45,
+            36
+          ],
+          "value_font_px": 21,
+          "slider_rect": [
+            34,
+            235,
+            282,
+            17
+          ],
+          "segment_rects": [
+            [
+              35,
+              235,
+              43,
+              17
+            ],
+            [
+              82,
+              235,
+              43,
+              17
+            ],
+            [
+              129,
+              235,
+              43,
+              17
+            ],
+            [
+              176,
+              235,
+              43,
+              17
+            ],
+            [
+              223,
+              235,
+              43,
+              17
+            ],
+            [
+              270,
+              235,
+              43,
+              17
+            ]
+          ]
+        },
+        {
+          "index": 3,
+          "key": "vibe",
+          "label": "Вайб",
+          "label_rect": [
+            34,
+            260,
+            234,
+            36
+          ],
+          "label_font_px": 22,
+          "value_rect": [
+            270,
+            260,
+            45,
+            36
+          ],
+          "value_font_px": 21,
+          "slider_rect": [
+            34,
+            294,
+            282,
+            17
+          ],
+          "segment_rects": [
+            [
+              35,
+              294,
+              43,
+              17
+            ],
+            [
+              82,
+              294,
+              43,
+              17
+            ],
+            [
+              129,
+              294,
+              43,
+              17
+            ],
+            [
+              176,
+              294,
+              43,
+              17
+            ],
+            [
+              223,
+              294,
+              43,
+              17
+            ],
+            [
+              270,
+              294,
+              43,
+              17
+            ]
+          ]
+        },
+        {
+          "index": 4,
+          "key": "mix_master",
+          "label": "Свед. / маст.",
+          "label_rect": [
+            34,
+            319,
+            234,
+            36
+          ],
+          "label_font_px": 22,
+          "value_rect": [
+            270,
+            319,
+            45,
+            36
+          ],
+          "value_font_px": 21,
+          "slider_rect": [
+            34,
+            353,
+            282,
+            17
+          ],
+          "segment_rects": [
+            [
+              35,
+              353,
+              43,
+              17
+            ],
+            [
+              82,
+              353,
+              43,
+              17
+            ],
+            [
+              129,
+              353,
+              43,
+              17
+            ],
+            [
+              176,
+              353,
+              43,
+              17
+            ],
+            [
+              223,
+              353,
+              43,
+              17
+            ],
+            [
+              270,
+              353,
+              43,
+              17
+            ]
+          ]
+        }
+      ],
+      "notes": "Blank rating chassis; overlay actual Qt labels/sliders/buttons. Use 1..6 and /66 from the existing rating logic; never derive application scores from the preview. Rating and Save should not carry demo/default data or ratings from a prior track."
+    }
+  }
+}

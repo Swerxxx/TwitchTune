@@ -1,0 +1,62 @@
+name: Widget preview (no release)
+on:
+  push:
+    branches: [feat/desktop-overlay-widgets]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows-preview:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            assets/requirements-instrumental.txt
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt -r assets/requirements-instrumental.txt "pyinstaller>=6,<7"
+      - name: Offline regression suite
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_AUDIO_BACKEND: windows
+        run: |
+          python -m unittest discover -s tests -q
+          if ($LASTEXITCODE -ne 0) { throw 'Tests failed.' }
+      - name: Fetch and verify bundled instrumental model
+        run: python -c "from pathlib import Path; from instrumental import model_file; print(model_file(Path('assets/models'), lambda: False))"
+      - name: Build Windows application
+        shell: pwsh
+        run: ./build_exe.ps1 -Python python
+      - name: Start compiled app and verify three widgets
+        shell: pwsh
+        run: |
+          $testProfileDir = Join-Path $env:RUNNER_TEMP "TwitchTune-widgets-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          New-Item -ItemType Directory -Force -Path "$testProfileDir/updates" | Out-Null
+          $env:TWITCHTUNE_PROFILE_DIR=$testProfileDir
+          $env:QT_QPA_PLATFORM='offscreen'
+          $env:QT_AUDIO_BACKEND='windows'
+          $health=Join-Path $testProfileDir 'updates/startup.ready'
+          $process=Start-Process -FilePath './dist/TwitchTune/TwitchTune.exe' -ArgumentList '--smoke-test','--widgets-smoke-test', '--update-health-file',"`"$health`"" -PassThru
+          if (-not $process.WaitForExit(30000)) { $process.Kill(); throw 'Compiled application smoke timed out.' }
+          if (Test-Path "$testProfileDir/widgets-smoke-error.txt") { Get-Content "$testProfileDir/widgets-smoke-error.txt" }
+          if ($process.ExitCode -ne 0 -or -not (Test-Path $health) -or -not (Test-Path "$testProfileDir/widgets-smoke.ok")) { throw 'Compiled widget smoke failed.' }
+          Get-Content "$testProfileDir/widgets-smoke.ok"
+      - name: Package preview only
+        shell: pwsh
+        run: |
+          Copy-Item OVERLAY_WIDGETS.md dist/TwitchTune/OVERLAY_WIDGETS.md
+          python -c "import shutil; shutil.make_archive('TwitchTune-Widgets-Preview-Windows-x64','zip','dist','TwitchTune')"
+          if ($LASTEXITCODE -ne 0) { throw 'Preview packing failed.' }
+          Get-FileHash TwitchTune-Widgets-Preview-Windows-x64.zip -Algorithm SHA256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TwitchTune-Widgets-Preview-Windows-x64
+          path: TwitchTune-Widgets-Preview-Windows-x64.zip
+          compression-level: 0
+          retention-days: 7

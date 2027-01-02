@@ -797,6 +797,79 @@ class AppTests(unittest.TestCase):
         playing = [r for r in self.window.store.rows() if r['status'] == 'Играет']
         self.assertEqual(len(playing), 1)
 
+    def test_overlay_save_once_and_refresh_after_main_edit(self):
+        from overlay_settings import defaults
+        from ratings import CRITERIA
+        ident = self.ready()
+        self.window.list.setCurrentRow(0)
+        self.window.next_track()
+        manager = self.window.overlay_manager
+        config = defaults()
+        config['widgets']['rating'].update(enabled=True, hotkey='')
+        config['master'] = ''
+        manager.apply(config)
+        manager.toggle('rating')
+        widget = manager.windows['rating']
+        self.window.comment.setText('Черновик')
+        for i, (key, _) in enumerate(CRITERIA):
+            widget.set_score(key, 4, i)
+        with patch.object(self.window, 'flush_twitch_completions') as flush:
+            widget.save_button.click()
+            widget.save_button.click()
+            widget.save()
+            flush.assert_called_once()
+        self.assertEqual(self.window.comment.text(), 'Черновик')
+        self.assertEqual(self.window.store.get(ident)['comment'], '')
+        for slider in self.window.criterion_sliders.values():
+            slider.setValue(5)
+        self.window.save_rating()
+        self.assertEqual(set(widget.values.values()), {5})
+        self.assertFalse(widget.save_button.isEnabled())
+        widget.set_score('beat', 2, 1)
+        for slider in self.window.criterion_sliders.values():
+            slider.setValue(6)
+        self.window.save_rating()
+        self.assertTrue(widget.stale)
+        widget.save()
+        self.assertEqual(set(widget.values.values()), {6})
+        self.assertEqual(self.window.store.get(ident)['rating'], 66)
+
+    def test_overlay_saves_exact_album_child_using_main_rating_workflow(self):
+        from overlay_model import RatingTarget
+        from ratings import CRITERIA
+        album,ids,parent=self.ready_album()
+        unrelated=self.ready('unrelated')
+        self.window.list.setCurrentRow(0)
+        self.window.play_album_at(album,0)
+        manager=self.window.overlay_manager
+        manager.update_state()
+        self.assertEqual(manager.state.rating,RatingTarget(parent['id'],ids[0]))
+        with patch.object(self.window,'flush_twitch_completions') as flush:
+            self.assertEqual(manager.save_rating(manager.state.rating,{k:5 for k,_ in CRITERIA},True),55)
+            flush.assert_called_once()
+        self.assertEqual(self.window.store.get(ids[0])['rating'],55)
+        self.assertIsNone(self.window.store.get(parent['id'])['rating'])
+        self.assertIsNone(self.window.store.get(unrelated)['rating'])
+        self.window.play_album_at(album,1)
+        with self.assertRaises(ValueError):
+            manager.save_rating(RatingTarget(parent['id'],ids[0]),{k:1 for k,_ in CRITERIA},True)
+        self.assertIsNone(self.window.store.get(ids[1])['rating'])
+
+    def test_rating_stays_with_selected_track_when_playback_advances(self):
+        first, second = self.ready('a'), self.ready('b')
+        self.window.list.setCurrentRow(0)
+        self.window.next_track()
+        for slider in self.window.criterion_sliders.values():
+            slider.setValue(4)
+        self.window.comment.setText('Первый трек')
+        self.window.skip_current()
+        self.assertEqual(self.window.current, second)
+        self.assertEqual(self.window.selected()['id'], first)
+        self.window.save_rating()
+        self.assertEqual(self.window.store.get(first)['rating'], 44)
+        self.assertEqual(self.window.store.get(first)['comment'], 'Первый трек')
+        self.assertIsNone(self.window.store.get(second)['rating'])
+
     def test_review_draft_survives_background_refresh_and_persists(self):
         ident = self.ready()
         self.window.list.setCurrentRow(0)

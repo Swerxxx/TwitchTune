@@ -26,6 +26,7 @@ from binary_updates import UpdateError, packaged_windows, version_tuple
 from release_notes import notes_text
 from release_version import VERSION
 from minigames import ANIME_TITLE, IQ_TITLE, QuizDialog
+from overlay_settings import OverlayManager, OverlaySettings
 from queue_auto_settings import AutoQueueSettings
 from queue_auto_config import twitch_client_id as default_twitch_client_id
 from queue_chat_settings import QueueChatSettings
@@ -680,7 +681,7 @@ class Main(QMainWindow):
         self.settings_sections = {}
         sections = {}
         for key, title in (('appearance', 'Оформление'), ('stream', 'Стрим'), ('telegram', 'Telegram'),
-                           ('music', 'Музыка'), ('updates', 'Обновления'), ('games', 'Мини-игры')):
+                           ('music', 'Музыка'), ('widgets', 'Виджеты'), ('updates', 'Обновления'), ('games', 'Мини-игры')):
             button = self.button(title, lambda _, section=key: self.select_settings(section), navigation)
             button.setObjectName('settingsNav')
             button.setCheckable(True)
@@ -702,6 +703,9 @@ class Main(QMainWindow):
         layout.addLayout(navigation)
         layout.addWidget(self.settings_pages, 1)
 
+        self.overlay_manager = OverlayManager(self, APP)
+        self.overlay_settings = OverlaySettings(self.overlay_manager)
+        sections['widgets'].addWidget(self.overlay_settings)
         self.binary_updates = BinaryUpdateSettings(self, APP)
         sections['updates'].addWidget(self.binary_updates)
         self.order_notifications = OrderNotifications(self, APP)
@@ -1988,6 +1992,8 @@ class Main(QMainWindow):
         self.refresh_telegram()
         self.albums_panel.refresh()
         self.ensure_album_covers()
+        if hasattr(self, 'overlay_manager'):
+            self.overlay_manager.refresh()
 
     def fill_track_list(self, widget, rows, selected):
         previous = widget.currentItem()
@@ -2552,14 +2558,20 @@ class Main(QMainWindow):
         try:
             track, beat, text_enabled, comment, mode, combined = self.rating_draft()
             scores, enabled = (beat, False) if mode == 'beat' else ((combined, text_enabled) if mode == 'combined' else (track, text_enabled))
-            scores, maximum = scores_for_save(row, scores, enabled, mode)
-            total = self.store.rate_criteria(row['id'], scores, enabled, comment, maximum=maximum, mode=mode)
+            self.persist_rating(row, scores, enabled, comment, mode)
+            widget = self.overlay_manager.windows.get('rating')
+            if widget and widget.target and widget.target.track_id == row['id']:
+                widget.rating_changed()
         except ValueError as exc:
             QMessageBox.warning(self, 'Оценка трека', str(exc))
-            return
+
+    def persist_rating(self, row, scores, enabled, comment, mode):
+        scores, maximum = scores_for_save(row, scores, enabled, mode)
+        total = self.store.rate_criteria(row['id'], scores, enabled, comment, maximum=maximum, mode=mode)
         self.flush_twitch_completions()
         self.refresh()
         self.log.appendPlainText(f"Сохранено: {row['viewer']} · {total}/66")
+        return total
 
     def refresh_profiles(self):
         previous = self.profiles.currentItem()
@@ -3063,6 +3075,8 @@ class Main(QMainWindow):
             return
         if not self.closing:
             self.closing = True
+            if hasattr(self, 'overlay_manager'):
+                self.overlay_manager.shutdown()
             if self.chat_queue:
                 self.chat_queue.close()
             if self.auto_queue:
@@ -3103,6 +3117,12 @@ if __name__ == '__main__':
             sys.argv.remove('--start-in-tray')
         smoke_test='--smoke-test' in sys.argv
         if smoke_test:sys.argv.remove('--smoke-test')
+        widgets_smoke='--widgets-smoke-test' in sys.argv
+        if widgets_smoke:
+            sys.argv.remove('--widgets-smoke-test')
+            if (not smoke_test or not os.environ.get('TWITCHTUNE_PROFILE_DIR') or
+                    (APP/'queue.sqlite3').exists() or (APP/'settings.json').exists()):
+                raise ValueError('Widget smoke test requires --smoke-test and a fresh isolated profile.')
         health_file=None
         if '--update-health-file' in sys.argv:
             index=sys.argv.index('--update-health-file')
@@ -3128,10 +3148,14 @@ if __name__ == '__main__':
             window.start_hidden()
         else:
             window.show()
-        if health_file:
-            from binary_updates import write_health_marker
-            QTimer.singleShot(1200,lambda:write_health_marker(health_file,APP,VERSION))
-        if smoke_test:QTimer.singleShot(3000,window.close)
+        if widgets_smoke:
+            from overlay_smoke import run_widgets_smoke
+            QTimer.singleShot(100,lambda:run_widgets_smoke(window,app,health_file))
+        else:
+            if health_file:
+                from binary_updates import write_health_marker
+                QTimer.singleShot(1200,lambda:write_health_marker(health_file,APP,VERSION))
+            if smoke_test:QTimer.singleShot(3000,window.close)
         sys.exit(app.exec())
     except Exception:
         error = traceback.format_exc()

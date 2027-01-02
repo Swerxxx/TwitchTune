@@ -1,0 +1,296 @@
+"""Persistent overlay controls and controller; no changes to the queue/bot protocol."""
+import json
+import time
+from pathlib import Path
+from PySide6.QtCore import QObject, QPoint,QRect,Qt,QTimer
+from PySide6.QtGui import QKeySequence
+from PySide6.QtMultimedia import QMediaPlayer
+from PySide6.QtWidgets import (QApplication,QCheckBox,QComboBox,QFormLayout,QGridLayout,QGroupBox,
+    QHBoxLayout,QKeySequenceEdit,QLabel,QPushButton,QSpinBox,QVBoxLayout)
+from overlay_hotkeys import HotkeyBinder,HotkeyError
+from overlay_model import capture,target_row
+from overlay_widgets import CurrentWidget, QueueWidget,RatingWidget,PALETTES
+
+KINDS=('current','queue','rating')
+NAMES={'current':'Сейчас играет','queue':'Следующие треки','rating':'Оценка трека'}
+DEFAULT_KEYS={'current':'Ctrl+Alt+1','queue':'Ctrl+Alt+2','rating':'Ctrl+Alt+3','all':'Ctrl+Alt+F8'}
+
+
+def defaults():
+    return {'palette':'green','scale':100,'master':DEFAULT_KEYS['all'],
+            'widgets':{k:{'enabled':False,'hotkey':DEFAULT_KEYS[k],'screen':'','x':None,'y':None} for k in KINDS}}
+
+
+def load(profile):
+    result=defaults()
+    try:obj=json.loads((profile/'overlay_widgets.json').read_text(encoding='utf-8'))
+    except (OSError,ValueError):return result
+    if not isinstance(obj,dict):return result
+    result['palette']=obj.get('palette') if obj.get('palette') in PALETTES else result['palette']
+    scale=obj.get('scale')
+    if type(scale) is int and 60<=scale<=120:result['scale']=scale
+    if isinstance(obj.get('master'),str) and len(obj['master'])<80:result['master']=obj['master']
+    widgets=obj.get('widgets')
+    if not isinstance(widgets,dict):return result
+    for k,item in widgets.items():
+        if k not in KINDS or not isinstance(item,dict):continue
+        row=result['widgets'][k]
+        if type(item.get('enabled')) is bool:row['enabled']=item['enabled']
+        for field in ('hotkey','screen'):
+            if isinstance(item.get(field),str) and len(item[field])<200:row[field]=item[field]
+        for field in ('x','y'):
+            if type(item.get(field)) is int and abs(item[field])<100000:row[field]=item[field]
+    return result
+
+
+def write(profile,config):
+    profile.mkdir(parents=True,exist_ok=True)
+    file=profile/'overlay_widgets.json';temp=file.with_suffix('.tmp')
+    temp.write_text(json.dumps(config,ensure_ascii=False,indent=2),encoding='utf-8')
+    temp.replace(file)
+
+
+def clamp_position(pos,size,rect):
+    """Qt coordinates can be negative for monitors to the left of the primary."""
+    return QPoint(max(rect.x(),min(pos.x(),rect.right()-size.width()+1)),
+                  max(rect.y(),min(pos.y(),rect.bottom()-size.height()+1)))
+
+
+def placement(kind,row,size,rect):
+    if row.get('x') is not None and row.get('y') is not None:
+        pos=rect.topLeft()+QPoint(row['x'],row['y'])
+    elif kind=='current':
+        pos=QPoint(rect.x()+22,rect.bottom()-size.height()-22)
+    elif kind=='queue':
+        pos=QPoint(rect.right()-size.width()-22,rect.y()+22)
+    else:
+        pos=QPoint(rect.right()-size.width()-22,rect.y()+min(270,max(22,rect.height()-size.height()-22)))
+    return clamp_position(pos,size,rect)
+
+
+class OverlayManager(QObject):
+    def __init__(self,owner,profile):
+        super().__init__(owner)
+        self.owner,self.profile=owner,profile
+        self.config=load(profile)
+        self.windows={}
+        self.last_target=None;self.state=None
+        self.closing=False;self.error=''
+        self.last_capture=0.;self.changed=True
+        self.settings=None
+        self.binder=HotkeyBinder(owner,self.toggle)
+        self.timer=QTimer(self);self.timer.setInterval(40);self.timer.timeout.connect(self.tick)
+        if not getattr(owner,'smoke_test',False):
+            try:self.binder.apply(self.bindings(self.config))
+            except HotkeyError as exc:self.error=str(exc)
+            self.timer.start()
+        app=QApplication.instance()
+        app.screenAdded.connect(self.screens_changed);app.screenRemoved.connect(self.screens_changed)
+
+    @staticmethod
+    def bindings(config):
+        active={k:config['widgets'][k]['hotkey'] for k in KINDS if config['widgets'][k]['enabled']}
+        if active:active['all']=config['master']
+        return active
+
+    def apply(self,config):
+        # The Windows implementation reserves new chords before releasing old,
+        # and commits the settings only after successful registration.
+        self.binder.apply(self.bindings(config),lambda _:write(self.profile,config))
+        self.config=config;self.error=''
+        for kind,window in self.windows.items():
+            window.set_palette(config['palette'])
+            self.place(kind,window)
+            if not config['widgets'][kind]['enabled']:window.animate(False)
+        self.refresh()
+
+    def screen_for(self,kind):
+        saved=self.config['widgets'][kind]['screen']
+        screens=QApplication.screens()
+        return next((s for s in screens if s.name()==saved),QApplication.primaryScreen())
+
+    def place(self,kind,window):
+        screen=self.screen_for(kind)
+        if screen is None:return
+        window.set_scale(self.config['scale'],screen)
+        row=self.config['widgets'][kind]
+        target=placement(kind,row,window.size(),screen.availableGeometry())
+        window.anchor_pos=target
+        if window.isVisible() and window.drag_origin is None:window.move(target)
+
+    def get_window(self,kind):
+        w=self.windows.get(kind)
+        if w is None:
+            w={'current':CurrentWidget,'queue':QueueWidget,'rating':RatingWidget}[kind](self)
+            self.windows[kind]=w
+            w.set_palette(self.config['palette']);self.place(kind,w)
+        return w
+
+    def toggle(self,kind):
+        if self.closing:return
+        if kind=='all':
+            enabled=[k for k in KINDS if self.config['widgets'][k]['enabled']]
+            if not enabled:return
+            show=not any(self.windows.get(k) and self.windows[k].desired for k in enabled)
+            for k in enabled:self.set_visible(k,show)
+        elif kind in KINDS and self.config['widgets'][kind]['enabled']:
+            w=self.get_window(kind)
+            self.set_visible(kind,not w.desired)
+
+    def set_visible(self,kind,visible):
+        if visible and not self.config['widgets'][kind]['enabled']:return
+        if not visible and kind not in self.windows:return
+        w=self.get_window(kind)
+        if visible:self.place(kind,w);self.refresh()
+        w.animate(visible)
+
+    def refresh(self):
+        if self.closing:return
+        self.changed=True
+        if any(self.config['widgets'][k]['enabled'] for k in KINDS):
+            self.update_state()
+
+    def update_state(self):
+        self.state=capture(self.owner,self.last_target)
+        self.last_target=self.state.rating
+        self.last_capture=time.monotonic();self.changed=False
+        if 'current' in self.windows:self.windows['current'].set_track(self.state.current)
+        if 'queue' in self.windows:self.windows['queue'].set_rows(self.state.upcoming)
+        if 'rating' in self.windows:self.windows['rating'].set_target(self.state.rating)
+
+    def tick(self):
+        if self.closing or not self.windows:return
+        visible=any(w.isVisible() or w.desired for w in self.windows.values())
+        if self.changed or visible and time.monotonic()-self.last_capture>=.25:
+            self.update_state()
+        if 'current' in self.windows:
+            w=self.windows['current']
+            if w.isVisible() and self.state:
+                # Read live milliseconds cheaply between database snapshots.
+                from dataclasses import replace
+                track=self.state.current
+                if track.ident:
+                    duration=self.owner.player.duration() or track.duration
+                    position=self.owner.player.position()
+                    playing=self.owner.player.playbackState()==QMediaPlayer.PlayingState
+                    w.set_track(replace(track,duration=max(0,duration),position=max(0,min(position,duration)) if duration else max(0,position),playing=playing))
+                w.advance()
+
+    def moved(self,kind,window):
+        screen=QApplication.screenAt(window.frameGeometry().center()) or self.screen_for(kind)
+        if screen is None:return
+        window.set_scale(self.config['scale'],screen)
+        target=clamp_position(window.pos(),window.size(),screen.availableGeometry())
+        row=self.config['widgets'][kind]
+        offset=target-screen.availableGeometry().topLeft()
+        updated=json.loads(json.dumps(self.config))
+        updated['widgets'][kind].update(screen=screen.name(),x=offset.x(),y=offset.y())
+        try:write(self.profile,updated)
+        except OSError:
+            self.error='Не удалось сохранить позицию виджета.'
+            if self.settings:self.settings.notice.setText(self.error)
+        else:
+            self.config=updated
+            if self.settings:self.settings.update_screens()
+        window.move(target);window.anchor_pos=target
+
+    def screens_changed(self,*_):
+        if self.closing:return
+        for kind,window in self.windows.items():self.place(kind,window)
+        if self.settings:self.settings.update_screens()
+
+    def save_rating(self,target,values,text_enabled):
+        if self.closing:raise ValueError('Приложение закрывается.')
+        latest=capture(self.owner,self.last_target).rating
+        if not target or target!=latest:
+            raise ValueError('Трек изменился · выбери новый')
+        row=target_row(self.owner.store,target)
+        if not row:raise ValueError('Трек больше не существует')
+        from ratings import details,review_mode
+        if review_mode(details(row))!='track':
+            raise ValueError('Другой режим · основное окно')
+        # Same persistence and completion path as Main.save_rating, exact row ID
+        # rather than Main's selected review (which can refer to an unrelated song).
+        total=self.owner.persist_rating(row,dict(values),bool(text_enabled),row.get('comment',''),'track')
+        if self.owner.selected() and self.owner.selected()['id']==row['id']:
+            # Main.refresh already retained the unsaved comment for this ID.
+            draft_comment=self.owner.comment.text()
+            self.owner.load_rating()
+            self.owner.comment.setText(draft_comment)
+        return total
+
+    def shutdown(self):
+        if self.closing:return
+        self.closing=True;self.timer.stop();self.binder.shutdown()
+        app=QApplication.instance()
+        try:app.screenAdded.disconnect(self.screens_changed);app.screenRemoved.disconnect(self.screens_changed)
+        except (RuntimeError,TypeError):pass
+        for w in self.windows.values():
+            if w.animation:w.animation.stop()
+            w.hide();w.close();w.deleteLater()
+        self.windows.clear()
+
+
+class OverlaySettings(QGroupBox):
+    def __init__(self,manager):
+        super().__init__('ВИДЖЕТЫ · OVERLAY')
+        self.manager=manager;manager.settings=self
+        layout=QVBoxLayout(self)
+        hint=QLabel('Независимые окна поверх приложений. Основное TwitchTune можно свернуть или перенести на другой монитор. '
+                    'Показывай их кнопкой или горячей клавишей. Перемещай за верхнюю кромку или с Alt. '
+                    'Оценка привязана к конкретному треку, а не к выделенной строке в очереди.')
+        hint.setWordWrap(True);layout.addWidget(hint)
+        form=QFormLayout();layout.addLayout(form)
+        self.palette=QComboBox()
+        for key,palette in PALETTES.items():self.palette.addItem(palette[0],key)
+        self.palette.setCurrentIndex(self.palette.findData(manager.config['palette']))
+        form.addRow('Палитра',self.palette)
+        self.scale=QSpinBox();self.scale.setRange(60,120);self.scale.setSuffix('%');self.scale.setSingleStep(5);self.scale.setValue(manager.config['scale'])
+        form.addRow('Размер',self.scale)
+        self.enabled={};self.keys={};self.screens={};self.buttons={}
+        grid=QGridLayout();layout.addLayout(grid)
+        for col,label in enumerate(('Виджет','Вкл.','Клавиша','Монитор','Показать')):
+            grid.addWidget(QLabel(label),0,col)
+        for i,k in enumerate(KINDS,1):
+            row=manager.config['widgets'][k]
+            grid.addWidget(QLabel(NAMES[k]),i,0)
+            enabled=QCheckBox();enabled.setChecked(row['enabled']);enabled.setAccessibleName('Включить '+NAMES[k]);self.enabled[k]=enabled;grid.addWidget(enabled,i,1)
+            key=QKeySequenceEdit(QKeySequence(row['hotkey']));key.setMaximumSequenceLength(1);key.setClearButtonEnabled(True)
+            key.setAccessibleName('Клавиша '+NAMES[k]);self.keys[k]=key;grid.addWidget(key,i,2)
+            screen=QComboBox();self.screens[k]=screen;grid.addWidget(screen,i,3)
+            button=QPushButton('Показать / скрыть');button.clicked.connect(lambda _,k=k:manager.toggle(k));self.buttons[k]=button;grid.addWidget(button,i,4)
+        self.master=QKeySequenceEdit(QKeySequence(manager.config['master']));self.master.setMaximumSequenceLength(1);self.master.setClearButtonEnabled(True)
+        form.addRow('Все виджеты',self.master)
+        row=QHBoxLayout();layout.addLayout(row)
+        save=QPushButton('Применить');save.setObjectName('primary');save.clicked.connect(self.apply);row.addWidget(save)
+        reset=QPushButton('Сбросить позиции');reset.clicked.connect(self.reset);row.addWidget(reset)
+        all_button=QPushButton('Показать / скрыть все');all_button.clicked.connect(lambda:manager.toggle('all'));row.addWidget(all_button)
+        row.addStretch(1)
+        self.notice=QLabel(manager.error or manager.binder.label);self.notice.setWordWrap(True);self.notice.setTextFormat(Qt.PlainText);layout.addWidget(self.notice)
+        self.update_screens()
+
+    def update_screens(self):
+        for k,combo in self.screens.items():
+            choice=self.manager.config['widgets'][k]['screen']
+            combo.blockSignals(True);combo.clear();combo.addItem('Основной монитор','')
+            for i,screen in enumerate(QApplication.screens(),1):
+                g=screen.geometry();combo.addItem(f'{i} · {screen.name()} · {g.width()}×{g.height()}',screen.name())
+            if choice and combo.findData(choice)<0:combo.addItem(choice+' (отключён)',choice)
+            combo.setCurrentIndex(max(0,combo.findData(choice)));combo.blockSignals(False)
+            self.buttons[k].setEnabled(self.manager.config['widgets'][k]['enabled'])
+
+    def apply(self,reset=False):
+        config=json.loads(json.dumps(self.manager.config))
+        config['palette']=self.palette.currentData();config['scale']=self.scale.value()
+        config['master']=self.master.keySequence().toString(QKeySequence.PortableText)
+        for k in KINDS:
+            row=config['widgets'][k];screen=self.screens[k].currentData() or ''
+            if reset or screen!=row['screen']:row['x']=row['y']=None
+            row.update(enabled=self.enabled[k].isChecked(),hotkey=self.keys[k].keySequence().toString(QKeySequence.PortableText),screen=screen)
+        try:self.manager.apply(config)
+        except (HotkeyError,OSError) as exc:self.notice.setText(str(exc));return
+        self.notice.setText('Сохранено. '+self.manager.binder.label)
+        self.update_screens()
+
+    def reset(self):
+        self.apply(reset=True)
