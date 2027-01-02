@@ -29,7 +29,8 @@ jobs:
           python -m unittest discover -s tests -q
           if ($LASTEXITCODE -ne 0) { throw 'Tests failed.' }
       - name: Fetch and verify bundled instrumental model
-        run: python -c "from pathlib import Path; from instrumental import model_file; print(model_file(Path('assets/models'), lambda: False))"
+        run: |
+          python -c "from pathlib import Path; from instrumental import model_file; print(model_file(Path('assets/models'), lambda: False))"
       - name: Build Windows application
         shell: pwsh
         run: ./build_exe.ps1 -Python python
@@ -51,12 +52,17 @@ jobs:
         shell: pwsh
         run: |
           Copy-Item OVERLAY_WIDGETS.md dist/TwitchTune/OVERLAY_WIDGETS.md
+          Copy-Item run_widgets_preview.cmd dist/TwitchTune/run_widgets_preview.cmd
           python -c "import shutil; shutil.make_archive('TwitchTune-Widgets-Preview-Windows-x64','zip','dist','TwitchTune')"
           if ($LASTEXITCODE -ne 0) { throw 'Preview packing failed.' }
-          Get-FileHash TwitchTune-Widgets-Preview-Windows-x64.zip -Algorithm SHA256
+          $hash=(Get-FileHash TwitchTune-Widgets-Preview-Windows-x64.zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  TwitchTune-Widgets-Preview-Windows-x64.zip" | Set-Content -Encoding ascii TwitchTune-Widgets-Preview-Windows-x64.sha256
+          Get-Content TwitchTune-Widgets-Preview-Windows-x64.sha256
       - uses: actions/upload-artifact@v4
         with:
           name: TwitchTune-Widgets-Preview-Windows-x64
-          path: TwitchTune-Widgets-Preview-Windows-x64.zip
+          path: |
+            TwitchTune-Widgets-Preview-Windows-x64.zip
+            TwitchTune-Widgets-Preview-Windows-x64.sha256
           compression-level: 0
           retention-days: 7

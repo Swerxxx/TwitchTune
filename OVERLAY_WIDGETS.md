@@ -14,7 +14,7 @@
 
 ## Отдельный профиль для теста
 
-После распаковки откройте PowerShell в папке TwitchTune (рядом с TwitchTune.exe):
+После распаковки запустите `run_widgets_preview.cmd`, чтобы сохранить отдельный профиль. Или откройте PowerShell в папке TwitchTune (рядом с TwitchTune.exe):
 
 ```powershell
 $env:TWITCHTUNE_PROFILE_DIR = Join-Path $env:LOCALAPPDATA 'TwitchTune-Widgets-Preview'
